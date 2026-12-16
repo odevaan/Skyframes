@@ -1,0 +1,61 @@
+{
+  "default_camera_id": "fujifilm_xt3",
+  "default_lens_id": "canon_ef_300_f28",
+  "default_reducer_id": "viltrox_ef_fx2_071x",
+  "cameras": [
+    {
+      "id": "fujifilm_xt3",
+      "name": "Fujifilm X-T3",
+      "sensor_width_mm": 23.5,
+      "sensor_height_mm": 15.6,
+      "pixel_pitch_um": 3.76,
+      "resolution_x": 6240,
+      "resolution_y": 4160,
+      "notes": "APS-C X-Trans CMOS 4 (default)"
+    }
+  ],
+  "lenses": [
+    {
+      "id": "canon_ef_300_f28",
+      "name": "Canon EF 300mm f/2.8",
+      "focal_length_mm": 300.0,
+      "f_number": 2.8,
+      "recommended_reducer_id": "viltrox_ef_fx2_071x",
+      "notes": "Default telephoto objective (pairs with Viltrox EF-FX2 0.71x)"
+    },
+    {
+      "id": "fujifilm_xf_56_f12",
+      "name": "Fujifilm XF 56mm f/1.2",
+      "focal_length_mm": 56.0,
+      "f_number": 1.2,
+      "recommended_reducer_id": "none_1x",
+      "notes": "Native X-mount fast wide-field portrait lens"
+    }
+  ],
+  "reducers": [
+    {
+      "id": "viltrox_ef_fx2_071x",
+      "name": "Viltrox EF-FX2 (0.71x)",
+      "factor": 0.71,
+      "notes": "EF-to-FX focal reducer / speed booster (default)"
+    },
+    {
+      "id": "none_1x",
+      "name": "None (1.00x)",
+      "factor": 1.0,
+      "notes": "Native focal length, no reducer or extender"
+    },
+    {
+      "id": "extender_14x",
+      "name": "1.4x Extender",
+      "factor": 1.4,
+      "notes": "Teleconverter / Barlow 1.4x"
+    },
+    {
+      "id": "extender_20x",
+      "name": "2.0x Extender",
+      "factor": 2.0,
+      "notes": "Teleconverter / Barlow 2.0x"
+    }
+  ]
+}

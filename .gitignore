@@ -1,0 +1,12 @@
+# Godot 4+ specific ignores
+.godot/
+*.translation
+
+# Raw downloaded astronomical datasets (rebuilt via data/tools/build_catalogs.ps1)
+data/raw/
+
+# User exports / local test outputs
+exports/
+*.log
+*.wcs
+*.ini
