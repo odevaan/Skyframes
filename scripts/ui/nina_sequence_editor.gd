@@ -73,6 +73,14 @@ func open_for_plan(plan: Dictionary, preset_id: String = "full_osc") -> void:
 	_sync_preset_selector()
 	_saved_scroll_y = 0
 	visible = true
+	if is_inside_tree():
+		pivot_offset = Vector2(size.x * 0.5, 0.0)
+		modulate.a = 0.0
+		scale = Vector2(0.97, 0.96)
+		var tw := create_tween()
+		tw.set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(self, "modulate:a", 1.0, 0.16)
+		tw.tween_property(self, "scale", Vector2.ONE, 0.18)
 	_rebuild_tree_ui()
 	set_editor_status(I18n.tf("nina.status_ready", [int(NinaSequenceBuilder.compute_sequence_stats(_tree)["dso_count"])]))
 
@@ -158,17 +166,17 @@ func apply_localization() -> void:
 
 func _apply_window_style() -> void:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.020, 0.042, 0.086, 0.985)
-	sb.border_color = Color(0.28, 0.88, 0.78, 0.96)
-	sb.border_width_top = 3
+	sb.bg_color = Color(0.018, 0.040, 0.084, 0.98)
+	sb.border_color = Color(0.32, 0.90, 0.80, 0.96)
+	sb.border_width_top = 2
 	sb.border_width_left = 2
 	sb.border_width_right = 2
-	sb.border_width_bottom = 3
-	sb.set_corner_radius_all(12)
-	sb.set_content_margin_all(12)
-	sb.shadow_color = Color(0.0, 0.03, 0.10, 0.75)
-	sb.shadow_size = 18
-	sb.shadow_offset = Vector2(0.0, 6.0)
+	sb.border_width_bottom = 6
+	sb.set_corner_radius_all(14)
+	sb.set_content_margin_all(14)
+	sb.shadow_color = Color(0.0, 0.03, 0.12, 0.80)
+	sb.shadow_size = 22
+	sb.shadow_offset = Vector2(0.0, 9.0)
 	add_theme_stylebox_override("panel", sb)
 
 

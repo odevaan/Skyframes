@@ -88,11 +88,16 @@ var _normal_le_style: StyleBoxFlat
 var _top_grab_bar: GrabLineBar
 var _bot_grab_bar: GrabLineBar
 var _desktop_orb_row: HBoxContainer
+var _ribbon_overlay: TabRibbonOverlay
+var _ribbon_spacer: Control
 var _orb_buttons: Dictionary = {} # id -> BlueOrbButton
 var _columns_hbox: HBoxContainer
-var _component_cards: Dictionary = {} # id -> PanelContainer
+var _component_cards: Dictionary = {} # id -> GlassPanelCard
 var _component_title_lbls: Dictionary = {} # id -> Label
 var _section_lbls: Array[Label] = []
+var _small_lbls: Array[Label] = []
+var _current_font_scale: float = 1.0
+var _initialized_visibility: bool = false
 var _active_components: Dictionary = {
 	"planner": true,
 	"catalog": false,
@@ -289,20 +294,26 @@ func _ready() -> void:
 	resized.connect(func():
 		if size.x > 64.0 and size.y > 64.0:
 			_layout_overlays_for_size(Vector2i(int(round(size.x)), int(round(size.y))))
+		if _ribbon_overlay != null:
+			_ribbon_overlay.wake_animation()
 	)
 
 
 func set_vr_mode(enabled: bool) -> void:
 	_vr_mode = enabled
 	_auto_popup_keyboard = enabled
-	# In VR mode, VrUiPanel renders true 3D blue spheres & 3D Quest-3 top/bottom grab lines in space;
-	# in Desktop mode, PlannerUI renders the 2D shaded blue spheres & top/bottom draggable grab lines.
+	# In VR mode, VrUiPanel renders true 3D blue spheres, 3D flowing ribbons & 3D Quest-3 grab lines;
+	# in Desktop mode, PlannerUI renders 2D shaded spheres, flowing Bezier ribbons & draggable grab lines.
 	if _top_grab_bar != null:
 		_top_grab_bar.visible = not enabled
 	if _bot_grab_bar != null:
 		_bot_grab_bar.visible = not enabled
 	if _desktop_orb_row != null:
 		_desktop_orb_row.visible = not enabled
+	if _ribbon_overlay != null:
+		_ribbon_overlay.visible = not enabled
+	if _ribbon_spacer != null:
+		_ribbon_spacer.visible = (not enabled) and (not get_active_component_ids().is_empty())
 	_emit_component_states()
 	_request_height_update()
 
@@ -361,18 +372,44 @@ func on_external_orb_clicked(orb_id: String) -> void:
 
 func _apply_component_visibility() -> void:
 	var any_open := false
+	var can_animate := _initialized_visibility and is_inside_tree()
 	for cid in COMPONENT_ORDER:
 		var on := bool(_active_components.get(cid, false))
 		if on:
 			any_open = true
 		if _component_cards.has(cid):
-			(_component_cards[cid] as Control).visible = on
+			var card := _component_cards[cid] as Control
+			var was_on := card.visible
+			if on and not was_on:
+				card.visible = true
+				if can_animate and card is GlassPanelCard:
+					(card as GlassPanelCard).play_open_animation()
+			elif not on and was_on:
+				if can_animate and not _vr_mode and _ribbon_overlay != null:
+					_ribbon_overlay.notify_tab_closed(cid, card.get_global_rect())
+				card.visible = false
+			else:
+				card.visible = on
 		if _orb_buttons.has(cid):
 			(_orb_buttons[cid] as BlueOrbButton).set_active(on)
+	if _ribbon_spacer != null:
+		_ribbon_spacer.visible = (not _vr_mode) and any_open
 	if _columns_hbox != null:
 		_columns_hbox.visible = any_open
 	if _footer_panel != null:
+		var f_was := _footer_panel.visible
 		_footer_panel.visible = any_open
+		if can_animate and any_open and not f_was and _footer_panel is GlassPanelCard:
+			(_footer_panel as GlassPanelCard).play_open_animation()
+	if _ribbon_overlay != null:
+		_ribbon_overlay.sync_active_states(_active_components)
+		call_deferred("_wake_ribbons_deferred")
+	_initialized_visibility = true
+
+
+func _wake_ribbons_deferred() -> void:
+	if _ribbon_overlay != null:
+		_ribbon_overlay.wake_animation()
 
 
 func _emit_component_states() -> void:
@@ -601,10 +638,13 @@ func compute_preferred_size_px() -> Vector2i:
 	for cid in active_ids:
 		total_units += 2 if cid == "loupe" else 1
 	var n_open := active_ids.size()
-	var col_w := 512 if total_units <= 2 else (480 if total_units == 3 else (456 if total_units == 4 else 432))
-	var cols_w := total_units * col_w + maxi(0, n_open - 1) * 10
-	var footer_h := 78 if n_open > 0 else 0
-	var max_col_cap := float(MAX_WINDOW_HEIGHT_PX - dock_h - footer_h - 10)
+	var ribbon_h := 34 if (not _vr_mode and n_open > 0) else 0
+	# Scale column widths comfortably with active font_scale so large fonts & Finnish strings never clip!
+	var base_col_w := 568.0 if total_units <= 2 else (536.0 if total_units == 3 else (504.0 if total_units == 4 else 472.0))
+	var col_w := int(round(base_col_w * maxf(1.0, _current_font_scale)))
+	var cols_w := total_units * col_w + maxi(0, n_open - 1) * 12
+	var footer_h := int(round(82.0 * lerpf(1.0, maxf(1.0, _current_font_scale), 0.5))) if n_open > 0 else 0
+	var max_col_cap := float(MAX_WINDOW_HEIGHT_PX - dock_h - ribbon_h - footer_h - 10)
 
 	var max_col_h := 0.0
 	for cid in active_ids:
@@ -613,12 +653,13 @@ func compute_preferred_size_px() -> Vector2i:
 		max_col_h = maxf(max_col_h, nat_h)
 		if _component_cards.has(cid):
 			var card := _component_cards[cid] as Control
-			var c_min_w := float(col_w * 2 if is_loupe else col_w) if _vr_mode else (440.0 if is_loupe else 260.0)
+			var desk_std_min := clampf(float(col_w) * 0.72, 340.0, 560.0) if total_units <= 3 else 280.0
+			var c_min_w := float(col_w * 2 if is_loupe else col_w) if _vr_mode else (maxf(440.0, desk_std_min * 1.35) if is_loupe else desk_std_min)
 			card.custom_minimum_size = Vector2(c_min_w, 0.0)
 			card.size_flags_stretch_ratio = 2.0 if is_loupe else 1.0
 
 	var total_w := maxi(cols_w, 744 if not _vr_mode else 0)
-	var total_h := int(ceil(float(dock_h) + max_col_h + float(footer_h) + 10.0))
+	var total_h := int(ceil(float(dock_h + ribbon_h) + max_col_h + float(footer_h) + 10.0))
 
 	if kb_open or fb_open:
 		total_w = maxi(total_w, 760)
@@ -852,7 +893,7 @@ func sync_saved_layers(layers: Array[Dictionary]) -> void:
 			nl.add_theme_color_override("font_color", Color(0.70, 0.80, 0.90))
 			vb.add_child(nl)
 
-		var btns := HBoxContainer.new()
+		var btns := _make_flow_row(5, 4)
 		var vis_btn := Button.new()
 		vis_btn.text = "Hide" if bool(layer.get("visible", true)) else "Show"
 		vis_btn.pressed.connect(func(): layer_action_requested.emit(lid, "toggle_visible"))
@@ -993,96 +1034,276 @@ func set_paint_mode_visual(enabled: bool) -> void:
 
 
 func _apply_astro_theme() -> void:
-	# Outer shell is transparent so floating blue spheres, Quest-3 grab bars, and spread-out
-	# component column cards float cleanly over the night sky without a bulky opaque box.
+	# Outer shell is transparent so floating blue spheres, flowing ribbons, Quest-3 grab bars,
+	# and sculpted 3D glass column cards float cleanly over the night sky without a bulky box.
 	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 
 	var t := Theme.new()
+	_build_modern_theme_styles(t, SettingsManager.COLOR_SCHEMES["deep_space"])
+	theme = t
 
-	# Buttons & OptionButtons — clear luminous cyan hover highlight
+
+func _build_modern_theme_styles(t: Theme, palette: Dictionary) -> void:
+	var panel_bd: Color = palette.get("panel_border", Color(0.28, 0.72, 0.96, 0.88))
+	var accent: Color = palette.get("accent", Color(0.32, 0.84, 1.0, 1.0))
+	var sec_hdr: Color = palette.get("section_hdr", Color(0.95, 0.78, 0.36, 1.0))
+	var text_col: Color = palette.get("text_main", Color(0.90, 0.95, 1.0, 1.0))
+	var in_bg: Color = palette.get("input_bg", Color(0.06, 0.10, 0.17, 0.96))
+	var in_bd: Color = palette.get("input_border", Color(0.26, 0.50, 0.74, 0.80))
+	var btn_bg: Color = palette.get("btn_bg", Color(0.09, 0.16, 0.27, 0.95))
+	var btn_hv: Color = palette.get("btn_hover", Color(0.14, 0.27, 0.44, 0.98))
+	var orb_a: Color = palette.get("orb_active", Color(0.20, 0.76, 1.0, 0.98))
+
+	# 1. Sculpted 3D raised keycap Buttons & OptionButtons with refined hover glow halo
 	var btn_n := StyleBoxFlat.new()
-	btn_n.bg_color = Color(0.10, 0.16, 0.25, 0.95)
-	btn_n.border_color = Color(0.24, 0.42, 0.62, 0.85)
-	btn_n.set_border_width_all(1)
-	btn_n.set_corner_radius_all(5)
-	btn_n.set_content_margin_all(5)
+	btn_n.bg_color = btn_bg
+	btn_n.border_color = Color(in_bd.r, in_bd.g, in_bd.b, 0.82)
+	btn_n.border_width_top = 1
+	btn_n.border_width_left = 1
+	btn_n.border_width_right = 1
+	btn_n.border_width_bottom = 3
+	btn_n.set_corner_radius_all(7)
+	btn_n.content_margin_left = 8; btn_n.content_margin_right = 8
+	btn_n.content_margin_top = 5; btn_n.content_margin_bottom = 6
+	btn_n.shadow_color = Color(0.0, 0.02, 0.07, 0.46)
+	btn_n.shadow_size = 5
+	btn_n.shadow_offset = Vector2(0.0, 2.0)
 
 	var btn_h := StyleBoxFlat.new()
-	btn_h.bg_color = Color(0.16, 0.36, 0.56, 1.0)
-	btn_h.border_color = Color(0.38, 0.95, 1.0, 1.0)
-	btn_h.set_border_width_all(2)
-	btn_h.set_corner_radius_all(5)
-	btn_h.set_content_margin_all(5)
+	btn_h.bg_color = btn_hv.lightened(0.05)
+	btn_h.border_color = accent
+	btn_h.border_width_top = 2
+	btn_h.border_width_left = 1
+	btn_h.border_width_right = 1
+	btn_h.border_width_bottom = 3
+	btn_h.set_corner_radius_all(7)
+	btn_h.content_margin_left = 8; btn_h.content_margin_right = 8
+	btn_h.content_margin_top = 5; btn_h.content_margin_bottom = 6
+	btn_h.shadow_color = Color(accent.r, accent.g, accent.b, 0.34)
+	btn_h.shadow_size = 9
+	btn_h.shadow_offset = Vector2.ZERO
 
 	var btn_p := StyleBoxFlat.new()
-	btn_p.bg_color = Color(0.20, 0.56, 0.76, 1.0)
-	btn_p.border_color = Color(1.0, 0.92, 0.45, 1.0)
-	btn_p.set_border_width_all(2)
-	btn_p.set_corner_radius_all(5)
-	btn_p.set_content_margin_all(5)
+	btn_p.bg_color = orb_a.darkened(0.32)
+	btn_p.border_color = sec_hdr
+	btn_p.border_width_top = 2
+	btn_p.border_width_left = 1
+	btn_p.border_width_right = 1
+	btn_p.border_width_bottom = 1
+	btn_p.set_corner_radius_all(7)
+	btn_p.content_margin_left = 8; btn_p.content_margin_right = 8
+	btn_p.content_margin_top = 6; btn_p.content_margin_bottom = 5
+	btn_p.shadow_color = Color(sec_hdr.r, sec_hdr.g, sec_hdr.b, 0.28)
+	btn_p.shadow_size = 7
+	btn_p.shadow_offset = Vector2.ZERO
 
 	var btn_f := btn_h.duplicate()
-	btn_f.border_color = Color(1.0, 0.84, 0.30, 1.0)
+	btn_f.border_color = sec_hdr
+	btn_f.shadow_color = Color(sec_hdr.r, sec_hdr.g, sec_hdr.b, 0.30)
+
+	var btn_d := btn_n.duplicate()
+	btn_d.bg_color = btn_bg.darkened(0.30)
+	btn_d.border_color = Color(in_bd.r, in_bd.g, in_bd.b, 0.32)
+	btn_d.shadow_size = 0
 
 	for cls in ["Button", "OptionButton"]:
 		t.set_stylebox("normal", cls, btn_n)
 		t.set_stylebox("hover", cls, btn_h)
 		t.set_stylebox("pressed", cls, btn_p)
 		t.set_stylebox("focus", cls, btn_f)
-		t.set_color("font_hover_color", cls, Color(1.0, 1.0, 1.0))
+		t.set_stylebox("disabled", cls, btn_d)
+		t.set_color("font_color", cls, text_col)
+		t.set_color("font_hover_color", cls, Color.WHITE)
+		t.set_color("font_pressed_color", cls, Color.WHITE)
+		t.set_color("font_focus_color", cls, Color.WHITE)
 
-	# LineEdit & SpinBox input fields — distinct hover & bright gold focus frame
-	_normal_le_style = StyleBoxFlat.new()
-	_normal_le_style.bg_color = Color(0.06, 0.10, 0.17, 1.0)
-	_normal_le_style.border_color = Color(0.26, 0.46, 0.68, 0.90)
-	_normal_le_style.set_border_width_all(1)
-	_normal_le_style.set_corner_radius_all(4)
-	_normal_le_style.set_content_margin_all(4)
+	# 2. Dedicated sleek glass toggle-pill styling for CheckBox (no glaring neon solid fills!)
+	var cb_n := StyleBoxFlat.new()
+	cb_n.bg_color = Color(in_bg.r, in_bg.g, in_bg.b, 0.72)
+	cb_n.border_color = Color(in_bd.r, in_bd.g, in_bd.b, 0.50)
+	cb_n.border_width_top = 1; cb_n.border_width_left = 1
+	cb_n.border_width_right = 1; cb_n.border_width_bottom = 2
+	cb_n.set_corner_radius_all(7)
+	cb_n.content_margin_left = 7; cb_n.content_margin_right = 8
+	cb_n.content_margin_top = 4; cb_n.content_margin_bottom = 5
 
-	_hover_le_style = StyleBoxFlat.new()
-	_hover_le_style.bg_color = Color(0.12, 0.24, 0.40, 1.0)
-	_hover_le_style.border_color = Color(0.40, 0.96, 1.0, 1.0)
+	var cb_p := StyleBoxFlat.new()
+	cb_p.bg_color = btn_bg.lerp(orb_a.darkened(0.38), 0.36)
+	cb_p.bg_color.a = 0.90
+	cb_p.border_color = Color(accent.r, accent.g, accent.b, 0.86)
+	cb_p.border_width_top = 1; cb_p.border_width_left = 2
+	cb_p.border_width_right = 1; cb_p.border_width_bottom = 2
+	cb_p.set_corner_radius_all(7)
+	cb_p.content_margin_left = 7; cb_p.content_margin_right = 8
+	cb_p.content_margin_top = 4; cb_p.content_margin_bottom = 5
+	cb_p.shadow_color = Color(accent.r, accent.g, accent.b, 0.20)
+	cb_p.shadow_size = 6
+	cb_p.shadow_offset = Vector2.ZERO
+
+	var cb_h := cb_p.duplicate()
+	cb_h.bg_color = btn_hv.lerp(orb_a.darkened(0.28), 0.26)
+	cb_h.border_color = accent.lightened(0.15)
+	cb_h.shadow_color = Color(accent.r, accent.g, accent.b, 0.32)
+	cb_h.shadow_size = 8
+
+	t.set_stylebox("normal", "CheckBox", cb_n)
+	t.set_stylebox("pressed", "CheckBox", cb_p)
+	t.set_stylebox("hover", "CheckBox", cb_h)
+	t.set_stylebox("hover_pressed", "CheckBox", cb_h)
+	t.set_stylebox("focus", "CheckBox", cb_h)
+	t.set_color("font_color", "CheckBox", text_col)
+	t.set_color("font_pressed_color", "CheckBox", Color.WHITE)
+	t.set_color("font_hover_color", "CheckBox", Color.WHITE)
+	t.set_color("font_hover_pressed_color", "CheckBox", Color.WHITE)
+
+	# 3. Recessed 3D input wells for LineEdit, SpinBox & TextEdit
+	if _normal_le_style == null:
+		_normal_le_style = StyleBoxFlat.new()
+	_normal_le_style.bg_color = in_bg.darkened(0.16)
+	_normal_le_style.border_color = Color(in_bd.r, in_bd.g, in_bd.b, 0.85)
+	_normal_le_style.border_width_top = 2
+	_normal_le_style.border_width_left = 1
+	_normal_le_style.border_width_right = 1
+	_normal_le_style.border_width_bottom = 1
+	_normal_le_style.set_corner_radius_all(6)
+	_normal_le_style.content_margin_left = 7; _normal_le_style.content_margin_right = 7
+	_normal_le_style.content_margin_top = 4; _normal_le_style.content_margin_bottom = 4
+
+	if _hover_le_style == null:
+		_hover_le_style = StyleBoxFlat.new()
+	_hover_le_style.bg_color = btn_hv.darkened(0.22)
+	_hover_le_style.border_color = accent
 	_hover_le_style.set_border_width_all(2)
-	_hover_le_style.set_corner_radius_all(4)
-	_hover_le_style.set_content_margin_all(4)
+	_hover_le_style.set_corner_radius_all(6)
+	_hover_le_style.content_margin_left = 7; _hover_le_style.content_margin_right = 7
+	_hover_le_style.content_margin_top = 4; _hover_le_style.content_margin_bottom = 4
+	_hover_le_style.shadow_color = Color(accent.r, accent.g, accent.b, 0.28)
+	_hover_le_style.shadow_size = 7
+	_hover_le_style.shadow_offset = Vector2.ZERO
 
-	var le_focus := StyleBoxFlat.new()
-	le_focus.bg_color = Color(0.13, 0.25, 0.42, 1.0)
-	le_focus.border_color = Color(1.0, 0.84, 0.28, 1.0)
-	le_focus.set_border_width_all(2)
-	le_focus.set_corner_radius_all(4)
-	le_focus.set_content_margin_all(4)
+	var le_focus := _hover_le_style.duplicate()
+	le_focus.border_color = sec_hdr
+	le_focus.shadow_color = Color(sec_hdr.r, sec_hdr.g, sec_hdr.b, 0.34)
 
 	t.set_stylebox("normal", "LineEdit", _normal_le_style)
 	t.set_stylebox("focus", "LineEdit", le_focus)
+	t.set_color("font_color", "LineEdit", text_col)
+	t.set_stylebox("normal", "TextEdit", _normal_le_style)
+	t.set_stylebox("read_only", "TextEdit", _normal_le_style)
+	t.set_stylebox("focus", "TextEdit", le_focus)
+	t.set_color("font_color", "TextEdit", text_col)
+	t.set_color("font_readonly_color", "TextEdit", Color(text_col.r, text_col.g, text_col.b, 0.90))
 
-	# CheckBox hover visibility
-	t.set_stylebox("hover", "CheckBox", btn_h)
-	t.set_stylebox("hover_pressed", "CheckBox", btn_h)
-	t.set_color("font_hover_color", "CheckBox", Color(0.55, 0.96, 1.0))
+	# 4. Sleek glowing HSlider track + filled luminous progress bar
+	var sl_bg := StyleBoxFlat.new()
+	sl_bg.bg_color = in_bg.darkened(0.28)
+	sl_bg.border_color = Color(in_bd.r, in_bd.g, in_bd.b, 0.55)
+	sl_bg.set_border_width_all(1)
+	sl_bg.set_corner_radius_all(4)
+	sl_bg.content_margin_top = 3; sl_bg.content_margin_bottom = 3
 
-	# TabBar crisp active/hover tabs
+	var sl_fill := StyleBoxFlat.new()
+	sl_fill.bg_color = Color(accent.r, accent.g, accent.b, 0.78)
+	sl_fill.set_corner_radius_all(4)
+	sl_fill.shadow_color = Color(accent.r, accent.g, accent.b, 0.36)
+	sl_fill.shadow_size = 6
+
+	var sl_fill_h := sl_fill.duplicate()
+	sl_fill_h.bg_color = accent.lightened(0.16)
+	sl_fill_h.shadow_size = 9
+
+	t.set_stylebox("slider", "HSlider", sl_bg)
+	t.set_stylebox("grabber_area", "HSlider", sl_fill)
+	t.set_stylebox("grabber_area_highlight", "HSlider", sl_fill_h)
+
+	# 5. Slim translucent modern VScrollBar & HScrollBar pills
+	var sb_track := StyleBoxFlat.new()
+	sb_track.bg_color = Color(in_bg.r, in_bg.g, in_bg.b, 0.28)
+	sb_track.set_corner_radius_all(4)
+	sb_track.content_margin_left = 3; sb_track.content_margin_right = 3
+	sb_track.content_margin_top = 3; sb_track.content_margin_bottom = 3
+
+	var sb_grab := StyleBoxFlat.new()
+	sb_grab.bg_color = Color(panel_bd.r, panel_bd.g, panel_bd.b, 0.45)
+	sb_grab.set_corner_radius_all(4)
+	var sb_grab_h := StyleBoxFlat.new()
+	sb_grab_h.bg_color = Color(accent.r, accent.g, accent.b, 0.85)
+	sb_grab_h.set_corner_radius_all(4)
+
+	for scls in ["VScrollBar", "HScrollBar"]:
+		t.set_stylebox("scroll", scls, sb_track)
+		t.set_stylebox("grabber", scls, sb_grab)
+		t.set_stylebox("grabber_highlight", scls, sb_grab_h)
+		t.set_stylebox("grabber_pressed", scls, sb_grab_h)
+
+	# 6. Recessed ItemList & sleek PopupMenu dropdowns
+	var list_panel := StyleBoxFlat.new()
+	list_panel.bg_color = in_bg.darkened(0.18)
+	list_panel.border_color = Color(in_bd.r, in_bd.g, in_bd.b, 0.65)
+	list_panel.border_width_top = 2; list_panel.border_width_left = 1
+	list_panel.border_width_right = 1; list_panel.border_width_bottom = 1
+	list_panel.set_corner_radius_all(7)
+	list_panel.set_content_margin_all(4)
+	var list_sel := StyleBoxFlat.new()
+	list_sel.bg_color = Color(accent.r, accent.g, accent.b, 0.28)
+	list_sel.border_color = accent
+	list_sel.set_border_width_all(1)
+	list_sel.set_corner_radius_all(5)
+	t.set_stylebox("panel", "ItemList", list_panel)
+	t.set_stylebox("selected", "ItemList", list_sel)
+	t.set_stylebox("selected_focus", "ItemList", list_sel)
+	t.set_color("font_color", "ItemList", text_col)
+	t.set_color("font_selected_color", "ItemList", Color.WHITE)
+
+	var pop_panel := StyleBoxFlat.new()
+	pop_panel.bg_color = Color(in_bg.r * 0.72, in_bg.g * 0.72, in_bg.b * 0.78, 0.97)
+	pop_panel.border_color = panel_bd
+	pop_panel.border_width_top = 2; pop_panel.border_width_left = 1
+	pop_panel.border_width_right = 1; pop_panel.border_width_bottom = 3
+	pop_panel.set_corner_radius_all(8)
+	pop_panel.set_content_margin_all(5)
+	pop_panel.shadow_color = Color(0.0, 0.02, 0.08, 0.70)
+	pop_panel.shadow_size = 12
+	t.set_stylebox("panel", "PopupMenu", pop_panel)
+	t.set_stylebox("hover", "PopupMenu", list_sel)
+	t.set_color("font_color", "PopupMenu", text_col)
+	t.set_color("font_hover_color", "PopupMenu", Color.WHITE)
+
+	# 7. Delicate theme-tinted HSeparator & Labels
+	var sep := StyleBoxLine.new()
+	sep.color = Color(panel_bd.r, panel_bd.g, panel_bd.b, 0.30)
+	sep.thickness = 1
+	sep.grow_begin = -4.0
+	sep.grow_end = -4.0
+	t.set_stylebox("separator", "HSeparator", sep)
+	t.set_color("font_color", "Label", text_col)
+
+	# 8. TabContainer crisp 3D tabs
 	var tab_sel := StyleBoxFlat.new()
-	tab_sel.bg_color = Color(0.14, 0.30, 0.48, 1.0)
-	tab_sel.border_color = Color(0.38, 0.92, 1.0, 1.0)
-	tab_sel.set_border_width_all(2)
-	tab_sel.set_corner_radius_all(4)
+	tab_sel.bg_color = btn_hv
+	tab_sel.border_color = accent
+	tab_sel.border_width_top = 2; tab_sel.border_width_left = 1
+	tab_sel.border_width_right = 1; tab_sel.border_width_bottom = 2
+	tab_sel.set_corner_radius_all(6)
 	tab_sel.set_content_margin_all(6)
 	t.set_stylebox("tab_selected", "TabContainer", tab_sel)
 	t.set_stylebox("tab_hovered", "TabContainer", btn_h)
 	t.set_stylebox("tab_unselected", "TabContainer", btn_n)
 
-	theme = t
-
 
 func _build_ui() -> void:
-	# Wrapper Control inside PanelContainer so pop-up VR Keyboard & File Browser float cleanly on top
+	# Wrapper Control inside PanelContainer so flowing ribbons & pop-up overlays layer cleanly
 	_overlay_root = Control.new()
 	_overlay_root.name = "UiOverlayWrapper"
 	_overlay_root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_overlay_root.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_overlay_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_overlay_root)
+
+	# Flowing translucent Bezier ribbons drawn behind the glossy orbs & docking into open tab tops
+	_ribbon_overlay = TabRibbonOverlay.new()
+	_ribbon_overlay.name = "TabRibbonOverlay"
+	_overlay_root.add_child(_ribbon_overlay)
 
 	var root := VBoxContainer.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1112,6 +1333,7 @@ func _build_ui() -> void:
 			_desktop_orb_row.add_child(spacer)
 		var orb := BlueOrbButton.new()
 		orb.name = "OrbBtn_" + oid
+		orb.show_active_dot = is_util
 		orb.setup(
 			oid,
 			str(spec["name"]),
@@ -1122,17 +1344,25 @@ func _build_ui() -> void:
 		)
 		orb.orb_clicked.connect(on_external_orb_clicked)
 		orb.orb_dragged.connect(func(d: Vector2): desktop_drag_delta.emit(d))
+		orb.orb_hover_changed.connect(_on_orb_hover_changed)
 		_desktop_orb_row.add_child(orb)
 		_orb_buttons[oid] = orb
 		if oid == "exit":
 			_exit_btn = orb
 	root.add_child(_desktop_orb_row)
 
+	# Graceful breathing channel for flowing orb->tab light ribbons (hidden when minimized or in VR)
+	_ribbon_spacer = Control.new()
+	_ribbon_spacer.name = "RibbonFlowChannel"
+	_ribbon_spacer.custom_minimum_size = Vector2(0.0, 28.0)
+	_ribbon_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_ribbon_spacer)
+
 	# 3. Spread-out multi-column container row: every active component opens side-by-side underneath!
 	_columns_hbox = HBoxContainer.new()
 	_columns_hbox.name = "ActiveColumnsRow"
 	_columns_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	_columns_hbox.add_theme_constant_override("separation", 10)
+	_columns_hbox.add_theme_constant_override("separation", 12)
 	_columns_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_columns_hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_columns_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1153,22 +1383,20 @@ func _build_ui() -> void:
 		_component_cards[cid] = card
 		_columns_hbox.add_child(card)
 
-	# 4. Compact translucent frosted glass footer bar (Map Passthrough + Opacity + Status; hidden when minimized)
-	_footer_panel = PanelContainer.new()
-	_footer_panel.name = "FloatingFooterBar"
-	var fsb := StyleBoxFlat.new()
-	fsb.bg_color = Color(0.025, 0.052, 0.105, 0.90)
-	fsb.border_color = Color(0.32, 0.72, 1.0, 0.85)
-	fsb.border_width_top = 2
-	fsb.border_width_left = 1
-	fsb.border_width_right = 1
-	fsb.border_width_bottom = 1
-	fsb.set_corner_radius_all(10)
-	fsb.set_content_margin_all(8)
-	fsb.shadow_color = Color(0.0, 0.04, 0.14, 0.55)
-	fsb.shadow_size = 10
-	fsb.shadow_offset = Vector2(0.0, 4.0)
-	_footer_panel.add_theme_stylebox_override("panel", fsb)
+	_ribbon_overlay.bind_targets(_orb_buttons, _component_cards)
+
+	# 4. Sculpted 3D frosted glass footer bar (Map Passthrough + Opacity + User Chip + Status)
+	var footer_card := GlassPanelCard.new()
+	footer_card.name = "FloatingFooterBar"
+	footer_card.show_header_band = false
+	footer_card.corner_radius = 12.0
+	footer_card.configure_palette(
+		Color(0.024, 0.050, 0.102, 0.92),
+		Color(0.32, 0.74, 1.0, 0.86),
+		Color(0.32, 0.84, 1.0, 1.0)
+	)
+	footer_card.set_content_margins(11.0, 8.0, 11.0, 10.0)
+	_footer_panel = footer_card
 
 	var f_vb := VBoxContainer.new()
 	f_vb.add_theme_constant_override("separation", 4)
@@ -1185,12 +1413,13 @@ func _build_ui() -> void:
 	)
 	pt_bar.add_child(_passthrough_quick_cb)
 
-	_passthrough_quick_lbl = _small_label("Opacity: 85%", 92)
+	_passthrough_quick_lbl = _small_label("Opacity: 85%")
 	pt_bar.add_child(_passthrough_quick_lbl)
 
 	_passthrough_quick_sl = HSlider.new()
 	_passthrough_quick_sl.min_value = 0.0; _passthrough_quick_sl.max_value = 1.0; _passthrough_quick_sl.step = 0.02; _passthrough_quick_sl.value = 0.85
 	_passthrough_quick_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_passthrough_quick_sl.custom_minimum_size = Vector2(80, 0)
 	_passthrough_quick_sl.value_changed.connect(func(v: float):
 		if not _suppress_signals:
 			_sync_passthrough_ui(_passthrough_quick_cb.button_pressed, v)
@@ -1229,39 +1458,55 @@ func _build_ui() -> void:
 	root.add_child(_bot_grab_bar)
 
 
+func _on_orb_hover_changed(oid: String, hovered: bool) -> void:
+	if _ribbon_overlay != null:
+		_ribbon_overlay.set_hovered_tab(oid if hovered else "")
+	if _component_cards.has(oid) and _component_cards[oid] is GlassPanelCard:
+		(_component_cards[oid] as GlassPanelCard).set_hover_glow(hovered)
+
+
 func _wrap_component_column(comp_id: String, title_text: String, content_ctrl: Control) -> PanelContainer:
-	var card := PanelContainer.new()
+	var card := GlassPanelCard.new()
 	card.name = "Column_" + comp_id
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	card.size_flags_stretch_ratio = 2.0 if comp_id == "loupe" else 1.0
-	# VisionOS / Horizon-OS frosted sapphire glass panel with crisp top highlight & soft depth shadow
-	var csb := StyleBoxFlat.new()
-	csb.bg_color = Color(0.026, 0.052, 0.102, 0.91)
-	csb.border_color = Color(0.36, 0.78, 1.0, 0.90)
-	csb.border_width_top = 3
-	csb.border_width_left = 1
-	csb.border_width_right = 1
-	csb.border_width_bottom = 2
-	csb.set_corner_radius_all(12)
-	csb.set_content_margin_all(10)
-	csb.shadow_color = Color(0.0, 0.05, 0.16, 0.60)
-	csb.shadow_size = 12
-	csb.shadow_offset = Vector2(0.0, 5.0)
-	card.add_theme_stylebox_override("panel", csb)
+	card.show_header_band = true
+	card.header_band_height = 42.0
+	card.corner_radius = 14.0
+	card.configure_palette(
+		Color(0.025, 0.052, 0.105, 0.92),
+		Color(0.34, 0.78, 1.0, 0.90),
+		Color(0.32, 0.84, 1.0, 1.0)
+	)
+	card.mouse_entered.connect(func():
+		card.set_hover_glow(true)
+		if _ribbon_overlay != null:
+			_ribbon_overlay.set_hovered_tab(comp_id)
+	)
+	card.mouse_exited.connect(func():
+		card.set_hover_glow(false)
+		if _ribbon_overlay != null:
+			_ribbon_overlay.set_hovered_tab("")
+	)
+	card.resized.connect(func():
+		if _ribbon_overlay != null:
+			_ribbon_overlay.wake_animation()
+	)
 
 	var cvb := VBoxContainer.new()
 	cvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cvb.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cvb.add_theme_constant_override("separation", 6)
+	cvb.add_theme_constant_override("separation", 7)
 	card.add_child(cvb)
 
 	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 6)
 	var title := Label.new()
 	title.text = title_text
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", Color(0.48, 0.88, 1.0))
+	title.add_theme_color_override("font_color", Color(0.52, 0.90, 1.0))
 	_component_title_lbls[comp_id] = title
 	hdr.add_child(title)
 
@@ -1274,7 +1519,10 @@ func _wrap_component_column(comp_id: String, title_text: String, content_ctrl: C
 	hdr.add_child(min_btn)
 	cvb.add_child(hdr)
 
-	cvb.add_child(HSeparator.new())
+	var hdr_gap := Control.new()
+	hdr_gap.custom_minimum_size = Vector2(0.0, 2.0)
+	hdr_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cvb.add_child(hdr_gap)
 
 	content_ctrl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content_ctrl.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1306,7 +1554,7 @@ func _build_tab_optics_mosaic() -> Control:
 	cam_row.add_child(_cam_opt)
 	vb.add_child(cam_row)
 
-	var sens_row := HBoxContainer.new()
+	var sens_row := _make_flow_row(6, 4)
 	sens_row.add_child(_small_label("Sensor W/H(mm):"))
 	_sensor_w_sb = _make_spinbox(1.0, 100.0, 0.1, 23.5, _emit_optics)
 	_sensor_h_sb = _make_spinbox(1.0, 100.0, 0.1, 15.6, _emit_optics)
@@ -1452,8 +1700,11 @@ func _build_tab_optics_mosaic() -> Control:
 	vb.add_child(red_crud)
 
 	_optics_summary_lbl = Label.new()
+	_optics_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_optics_summary_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_optics_summary_lbl.add_theme_color_override("font_color", Color(0.50, 0.94, 0.88))
 	_optics_summary_lbl.add_theme_font_size_override("font_size", 13)
+	_small_lbls.append(_optics_summary_lbl)
 	vb.add_child(_optics_summary_lbl)
 
 	vb.add_child(HSeparator.new())
@@ -1476,7 +1727,7 @@ func _build_tab_optics_mosaic() -> Control:
 	var mode_row := HBoxContainer.new()
 	mode_row.add_child(_small_label("Mode:", 55))
 	_sizing_opt = OptionButton.new()
-	_sizing_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_configure_opt(_sizing_opt)
 	for sname in MosaicSolver.SIZING_NAMES:
 		_sizing_opt.add_item(sname)
 	_sizing_opt.item_selected.connect(func(i: int):
@@ -1489,7 +1740,7 @@ func _build_tab_optics_mosaic() -> Control:
 	var proj_row := HBoxContainer.new()
 	proj_row.add_child(_small_label("Proj:", 55))
 	_proj_opt = OptionButton.new()
-	_proj_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_configure_opt(_proj_opt)
 	for pname in MosaicSolver.PROJECTION_NAMES:
 		_proj_opt.add_item(pname)
 	_proj_opt.item_selected.connect(func(i: int):
@@ -1546,6 +1797,7 @@ func _build_tab_optics_mosaic() -> Control:
 	var ov_row1 := HBoxContainer.new()
 	ov_row1.add_child(_small_label("Overlap:"))
 	_ov_unit_opt = OptionButton.new()
+	_configure_opt(_ov_unit_opt)
 	_ov_unit_opt.add_item("Percent (%)")
 	_ov_unit_opt.add_item("Pixels (px)")
 	_ov_unit_opt.item_selected.connect(func(i: int):
@@ -1555,7 +1807,7 @@ func _build_tab_optics_mosaic() -> Control:
 	ov_row1.add_child(_ov_unit_opt)
 	vb.add_child(ov_row1)
 
-	var ov_row2 := HBoxContainer.new()
+	var ov_row2 := _make_flow_row(6, 4)
 	ov_row2.add_child(_small_label("Min:"))
 	_ov_min_sb = _make_spinbox(0.0, 90.0, 1.0, 10.0, _emit_overlap_values)
 	ov_row2.add_child(_ov_min_sb)
@@ -1596,10 +1848,13 @@ func _build_tab_optics_mosaic() -> Control:
 	vb.add_child(p_sel_row)
 
 	_panel_info_lbl = Label.new()
+	_panel_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_panel_info_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_panel_info_lbl.add_theme_font_size_override("font_size", 12)
+	_small_lbls.append(_panel_info_lbl)
 	vb.add_child(_panel_info_lbl)
 
-	var p_edit_row1 := HBoxContainer.new()
+	var p_edit_row1 := _make_flow_row(6, 4)
 	p_edit_row1.add_child(_small_label("RA°:", 38))
 	_panel_ra_sb = _make_spinbox(0.0, 360.0, 0.05, 0.0, _emit_panel_override)
 	p_edit_row1.add_child(_panel_ra_sb)
@@ -1615,13 +1870,15 @@ func _build_tab_optics_mosaic() -> Control:
 	_panel_en_cb = CheckBox.new()
 	_panel_en_cb.text = "Panel Enabled"
 	_panel_en_cb.button_pressed = true
+	_panel_en_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_panel_en_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_panel_en_cb.toggled.connect(func(_v): _emit_panel_override())
 	p_edit_row2.add_child(_panel_en_cb)
 	vb.add_child(p_edit_row2)
 
 	# Quick save / export bar
 	vb.add_child(HSeparator.new())
-	var act_row := HBoxContainer.new()
+	var act_row := _make_flow_row(6, 5)
 	_save_canvas_btn = Button.new()
 	_save_canvas_btn.text = I18n.t("planner.save_canvas", "Save to Sky Canvas")
 	_save_canvas_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1672,6 +1929,7 @@ func _build_tab_catalog() -> Control:
 	var f_row1 := HBoxContainer.new()
 	f_row1.add_child(_small_label("Type:"))
 	_cat_type_opt = OptionButton.new()
+	_configure_opt(_cat_type_opt)
 	for t in ["All", "Nebulae", "Galaxies", "Planetary / SNR", "Clusters", "Stars"]:
 		_cat_type_opt.add_item(t)
 	_cat_type_opt.item_selected.connect(func(_i): _refresh_catalog_list())
@@ -1679,12 +1937,12 @@ func _build_tab_catalog() -> Control:
 
 	f_row1.add_child(_small_label("Const:"))
 	_cat_con_opt = OptionButton.new()
-	_cat_con_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_configure_opt(_cat_con_opt)
 	_cat_con_opt.item_selected.connect(func(_i): _refresh_catalog_list())
 	f_row1.add_child(_cat_con_opt)
 	vb.add_child(f_row1)
 
-	var f_row2 := HBoxContainer.new()
+	var f_row2 := _make_flow_row(6, 4)
 	f_row2.add_child(_small_label("Max Mag:"))
 	_cat_mag_sb = _make_spinbox(1.0, 20.0, 0.5, 16.0, _refresh_catalog_list)
 	f_row2.add_child(_cat_mag_sb)
@@ -1748,7 +2006,7 @@ func _build_tab_layers() -> Control:
 	nt_row.add_child(_layer_notes_le)
 	vb.add_child(nt_row)
 
-	var col_row := HBoxContainer.new()
+	var col_row := _make_flow_row(5, 4)
 	col_row.add_child(_small_label("Color:", 55))
 	for hex_c in LAYER_PALETTE:
 		var b := Button.new()
@@ -1769,6 +2027,7 @@ func _build_tab_layers() -> Control:
 	var save_btn := Button.new()
 	save_btn.text = "Save Grid to Sky Canvas"
 	save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	save_btn.pressed.connect(func():
 		save_to_canvas_requested.emit(_layer_name_le.text.strip_edges(), _selected_layer_color, _layer_notes_le.text.strip_edges())
 	)
@@ -1776,6 +2035,8 @@ func _build_tab_layers() -> Control:
 
 	var imp_btn := Button.new()
 	imp_btn.text = "Import .json / N.I.N.A."
+	imp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	imp_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	imp_btn.pressed.connect(func():
 		_file_browser_mode = "json"
 		var docs := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
@@ -1852,7 +2113,7 @@ func _build_tab_skymap_astap() -> Control:
 	var reg_row := HBoxContainer.new()
 	reg_row.add_child(_small_label("Search Sky:", 78))
 	_astap_region_opt = OptionButton.new()
-	_astap_region_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_configure_opt(_astap_region_opt)
 	_astap_region_opt.add_item("All-Sky (Both Hemispheres)")
 	_astap_region_opt.add_item("Around Current Sky View (±35°)")
 	_astap_region_opt.add_item("Around Mosaic Target (±25°)")
@@ -1863,7 +2124,7 @@ func _build_tab_skymap_astap() -> Control:
 	reg_row.add_child(_astap_region_opt)
 	vb.add_child(reg_row)
 
-	var fov_row := HBoxContainer.new()
+	var fov_row := _make_flow_row(6, 4)
 	fov_row.add_child(_small_label("FoV Hint (°; 0=Auto):"))
 	_astap_fov_sb = _make_spinbox(0.0, 90.0, 0.1, 0.0, func(): pass)
 	_astap_fov_sb.tooltip_text = "0 = Auto sweep across wide-field, telephoto & deep-sky (works for cropped photos). Any rough value is auto-bracketed."
@@ -1881,7 +2142,7 @@ func _build_tab_skymap_astap() -> Control:
 	_astap_import_btn = Button.new()
 	_astap_import_btn.text = "Import Photo & Solve (ASTAP)"
 	_astap_import_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_astap_import_btn.clip_text = true
+	_astap_import_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_astap_import_btn.pressed.connect(func():
 		_file_browser_mode = "photo"
 		_vr_file_browser.open_browser(
@@ -1893,6 +2154,8 @@ func _build_tab_skymap_astap() -> Control:
 
 	_astap_place_btn = Button.new()
 	_astap_place_btn.text = "◎ Place & Scale on Sky..."
+	_astap_place_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_astap_place_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_astap_place_btn.tooltip_text = "Overlay a translucent preview of your photo on the sky dome to roughly position & scale it for an instant ~1s ASTAP solve."
 	_astap_place_btn.pressed.connect(func():
 		_file_browser_mode = "photo_place"
@@ -1967,14 +2230,14 @@ func _build_tab_skymap_astap() -> Control:
 
 	_astap_place_pos_lbl = Label.new()
 	_astap_place_pos_lbl.text = "Center: 00h 00m  +00° 00'  |  FoV 7.5°×5.0°"
+	_astap_place_pos_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_astap_place_pos_lbl.add_theme_font_size_override("font_size", 12)
 	_astap_place_pos_lbl.add_theme_color_override("font_color", Color(0.46, 0.96, 0.88))
 	pvb.add_child(_astap_place_pos_lbl)
 
-	var snap_r := HBoxContainer.new()
+	var snap_r := _make_flow_row(5, 4)
 	var snap_view_btn := Button.new()
 	snap_view_btn.text = "Snap to Sky View"
-	snap_view_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	snap_view_btn.pressed.connect(func(): astap_placement_changed.emit({ "snap_to_view": true }))
 	snap_r.add_child(snap_view_btn)
 
@@ -1984,6 +2247,9 @@ func _build_tab_skymap_astap() -> Control:
 	snap_r.add_child(snap_tgt_btn)
 
 	_astap_place_rad_opt = OptionButton.new()
+	_astap_place_rad_opt.fit_to_longest_item = false
+	_astap_place_rad_opt.clip_text = true
+	_astap_place_rad_opt.custom_minimum_size = Vector2(102, 0)
 	_astap_place_rad_opt.add_item("±10° Tight")
 	_astap_place_rad_opt.add_item("±25° Med")
 	_astap_place_rad_opt.add_item("±45° Wide")
@@ -2132,13 +2398,19 @@ func _build_tab_horizon_vr() -> Control:
 	vb.add_child(_section_label("LOCAL HORIZON, ALT/AZ & QUEST 3 PASSTHROUGH"))
 
 	var h_row1 := HBoxContainer.new()
+	h_row1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h_row1.add_theme_constant_override("separation", 6)
 	_horizon_mode_cb = CheckBox.new()
 	_horizon_mode_cb.text = "Local Horizon / Alt-Az Mode"
+	_horizon_mode_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_horizon_mode_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_horizon_mode_cb.toggled.connect(func(_v): _emit_horizon())
 	h_row1.add_child(_horizon_mode_cb)
 
 	_passthrough_cb = CheckBox.new()
 	_passthrough_cb.text = "Quest 3 Passthrough (AR)"
+	_passthrough_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_passthrough_cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_passthrough_cb.toggled.connect(func(on: bool):
 		if not _suppress_signals:
 			_sync_passthrough_ui(on, _passthrough_opacity_sl.value)
@@ -2148,11 +2420,13 @@ func _build_tab_horizon_vr() -> Control:
 	vb.add_child(h_row1)
 
 	var pt_row := HBoxContainer.new()
-	_passthrough_opacity_lbl = _small_label("Passthrough Opacity: 85%", 168)
+	_passthrough_opacity_lbl = _small_label("Passthrough Opacity: 85%", 155)
+	_passthrough_opacity_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pt_row.add_child(_passthrough_opacity_lbl)
 	_passthrough_opacity_sl = HSlider.new()
 	_passthrough_opacity_sl.min_value = 0.0; _passthrough_opacity_sl.max_value = 1.0; _passthrough_opacity_sl.step = 0.02; _passthrough_opacity_sl.value = 0.85
 	_passthrough_opacity_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_passthrough_opacity_sl.custom_minimum_size = Vector2(100, 0)
 	_passthrough_opacity_sl.value_changed.connect(func(v: float):
 		if not _suppress_signals:
 			_sync_passthrough_ui(_passthrough_cb.button_pressed, v)
@@ -2227,10 +2501,12 @@ func _build_tab_horizon_vr() -> Control:
 	vb.add_child(crud_row)
 
 	var globe_row := HBoxContainer.new()
+	globe_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_earth_globe_btn = Button.new()
 	_earth_globe_btn.toggle_mode = true
 	_earth_globe_btn.text = "🌍 Open Earth & Moon Globe"
 	_earth_globe_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_earth_globe_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_earth_globe_btn.toggled.connect(func(on: bool):
 		_earth_globe_btn.text = I18n.t("horizon.close_globe") if on else I18n.t("horizon.open_globe")
 		if not _suppress_signals:
@@ -2245,7 +2521,8 @@ func _build_tab_horizon_vr() -> Control:
 	vb.add_child(globe_row)
 
 	var gnd_row := HBoxContainer.new()
-	_ground_transp_lbl = _small_label(I18n.tf("horizon.ground_transp", [20]), 186)
+	_ground_transp_lbl = _small_label(I18n.tf("horizon.ground_transp", [20]), 164)
+	_ground_transp_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	gnd_row.add_child(_ground_transp_lbl)
 	_ground_transp_sl = HSlider.new()
 	_ground_transp_sl.min_value = 0.0
@@ -2253,6 +2530,7 @@ func _build_tab_horizon_vr() -> Control:
 	_ground_transp_sl.step = 0.02
 	_ground_transp_sl.value = 0.20
 	_ground_transp_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ground_transp_sl.custom_minimum_size = Vector2(100, 0)
 	_ground_transp_sl.value_changed.connect(func(v: float):
 		_ground_transp_lbl.text = I18n.tf("horizon.ground_transp", [int(round(v * 100.0))])
 		if not _suppress_signals:
@@ -2264,6 +2542,9 @@ func _build_tab_horizon_vr() -> Control:
 	# Interactive Earth & Moon Globe Layers
 	var gl_grid := GridContainer.new()
 	gl_grid.columns = 2
+	gl_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gl_grid.add_theme_constant_override("h_separation", 6)
+	gl_grid.add_theme_constant_override("v_separation", 5)
 	_globe_day_night_cb = _make_check("Day/Night & City Lights", true, _emit_globe_layers)
 	_globe_lp_cb = _make_check("Light Pollution (Bortle)", false, _emit_globe_layers)
 	_globe_clouds_cb = _make_check("Live Weather / Clouds", true, _emit_globe_layers)
@@ -2283,7 +2564,7 @@ func _build_tab_horizon_vr() -> Control:
 	_globe_live_status_lbl.add_theme_color_override("font_color", Color(0.66, 0.86, 0.98))
 	vb.add_child(_globe_live_status_lbl)
 
-	var loc_row := HBoxContainer.new()
+	var loc_row := _make_flow_row(6, 4)
 	loc_row.add_child(_small_label("Lat°:"))
 	_lat_sb = _make_spinbox(-90.0, 90.0, 0.1, 60.17, _emit_horizon)
 	loc_row.add_child(_lat_sb)
@@ -2308,16 +2589,21 @@ func _build_tab_horizon_vr() -> Control:
 	vb.add_child(_datetime_cal)
 
 	_time_lbl = Label.new()
+	_time_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_time_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_time_lbl.add_theme_font_size_override("font_size", 12)
+	_small_lbls.append(_time_lbl)
 	vb.add_child(_time_lbl)
 
 	_moon_phase_lbl = Label.new()
 	_moon_phase_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_moon_phase_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_moon_phase_lbl.add_theme_font_size_override("font_size", 12)
 	_moon_phase_lbl.add_theme_color_override("font_color", Color(0.86, 0.90, 1.0))
+	_small_lbls.append(_moon_phase_lbl)
 	vb.add_child(_moon_phase_lbl)
 
-	var t_row := HBoxContainer.new()
+	var t_row := _make_flow_row(5, 4)
 	for step_d in [
 		{ "t": "-3h", "sec": -10800 },
 		{ "t": "-1h", "sec": -3600 },
@@ -2342,8 +2628,10 @@ func _build_tab_horizon_vr() -> Control:
 
 	_alt_report_lbl = Label.new()
 	_alt_report_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_alt_report_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_alt_report_lbl.add_theme_font_size_override("font_size", 12)
 	_alt_report_lbl.add_theme_color_override("font_color", Color(0.55, 0.94, 0.72))
+	_small_lbls.append(_alt_report_lbl)
 	vb.add_child(_alt_report_lbl)
 
 	# --- Sky Display & View Mode ---
@@ -2351,8 +2639,10 @@ func _build_tab_horizon_vr() -> Control:
 	vb.add_child(_section_label("SKY DISPLAY & SEATED / GLOBE MODE"))
 
 	var v_row := HBoxContainer.new()
+	v_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v_row.add_child(_small_label("View Mode:"))
 	_view_scale_opt = OptionButton.new()
+	_configure_opt(_view_scale_opt)
 	_view_scale_opt.add_item("Seated 360° Celestial Dome")
 	_view_scale_opt.add_item("Miniature 3D Sky Globe")
 	_view_scale_opt.item_selected.connect(func(_i): _emit_display())
@@ -2369,12 +2659,16 @@ func _build_tab_horizon_vr() -> Control:
 	_star_mag_sl = HSlider.new()
 	_star_mag_sl.min_value = 3.0; _star_mag_sl.max_value = 7.0; _star_mag_sl.step = 0.25; _star_mag_sl.value = 7.0
 	_star_mag_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_star_mag_sl.custom_minimum_size = Vector2(100, 0)
 	_star_mag_sl.value_changed.connect(func(_v): _emit_display())
 	mag_row.add_child(_star_mag_sl)
 	vb.add_child(mag_row)
 
 	var t_grid := GridContainer.new()
 	t_grid.columns = 2
+	t_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_grid.add_theme_constant_override("h_separation", 6)
+	t_grid.add_theme_constant_override("v_separation", 5)
 	_show_con_cb = _make_check("Constellations", true, _emit_display)
 	_show_grid_cb = _make_check("RA/Dec Grid", true, _emit_display)
 	_show_dso_cb = _make_check("DSO Ellipses", true, _emit_display)
@@ -2419,18 +2713,20 @@ func _build_tab_loupe() -> Control:
 	var ctrl_row := HBoxContainer.new()
 	ctrl_row.add_theme_constant_override("separation", 8)
 	_loupe_aim_opt = OptionButton.new()
+	_configure_opt(_loupe_aim_opt)
 	_loupe_aim_opt.add_item(I18n.t("loupe.aim_center"))
 	_loupe_aim_opt.add_item(I18n.t("loupe.aim_panel"))
 	_loupe_aim_opt.add_item(I18n.t("loupe.aim_pointer"))
 	_loupe_aim_opt.item_selected.connect(func(_i): _emit_loupe())
 	ctrl_row.add_child(_loupe_aim_opt)
 
-	_loupe_zoom_lbl = _small_label(I18n.tf("loupe.zoom", [2.5]), 84)
+	_loupe_zoom_lbl = _small_label(I18n.tf("loupe.zoom", [2.5]))
 	ctrl_row.add_child(_loupe_zoom_lbl)
 
 	_loupe_zoom_sl = HSlider.new()
 	_loupe_zoom_sl.min_value = 1.0; _loupe_zoom_sl.max_value = 6.0; _loupe_zoom_sl.step = 0.1; _loupe_zoom_sl.value = 2.5
 	_loupe_zoom_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_loupe_zoom_sl.custom_minimum_size = Vector2(96, 0)
 	_loupe_zoom_sl.value_changed.connect(func(v: float):
 		_loupe_zoom_lbl.text = I18n.tf("loupe.zoom", [v])
 		if not _suppress_signals:
@@ -2440,8 +2736,7 @@ func _build_tab_loupe() -> Control:
 	vb.add_child(ctrl_row)
 
 	# Compact Fine-Tune Toolbar: Drag hint + micro-nudge arrows + PA fine-rotation buttons
-	var tune_row := HBoxContainer.new()
-	tune_row.add_theme_constant_override("separation", 4)
+	var tune_row := _make_flow_row(4, 4)
 	_loupe_hint_lbl = Label.new()
 	_loupe_hint_lbl.text = "✥ " + I18n.t("loupe.drag_hint")
 	_loupe_hint_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2586,23 +2881,26 @@ func _build_overlays() -> void:
 
 
 func _build_nina_choice_popup() -> void:
-	_nina_choice_popup = PanelContainer.new()
-	_nina_choice_popup.name = "NinaSaveChoicePopup"
-	_nina_choice_popup.visible = false
-	_nina_choice_popup.z_index = 185
-	_nina_choice_popup.mouse_filter = Control.MOUSE_FILTER_STOP
-	_nina_choice_popup.visibility_changed.connect(func(): _request_height_update())
-
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.024, 0.050, 0.100, 0.985)
-	sb.border_color = Color(0.32, 0.90, 0.80, 0.98)
-	sb.set_border_width_all(3)
-	sb.set_corner_radius_all(12)
-	sb.set_content_margin_all(14)
-	sb.shadow_color = Color(0.0, 0.03, 0.10, 0.72)
-	sb.shadow_size = 16
-	sb.shadow_offset = Vector2(0.0, 5.0)
-	_nina_choice_popup.add_theme_stylebox_override("panel", sb)
+	var choice_card := GlassPanelCard.new()
+	choice_card.name = "NinaSaveChoicePopup"
+	choice_card.visible = false
+	choice_card.z_index = 185
+	choice_card.mouse_filter = Control.MOUSE_FILTER_STOP
+	choice_card.show_header_band = true
+	choice_card.header_band_height = 46.0
+	choice_card.corner_radius = 14.0
+	choice_card.configure_palette(
+		Color(0.024, 0.050, 0.100, 0.98),
+		Color(0.32, 0.90, 0.80, 0.96),
+		Color(0.36, 0.96, 0.84, 1.0)
+	)
+	choice_card.set_content_margins(15.0, 14.0, 15.0, 16.0)
+	choice_card.visibility_changed.connect(func():
+		_request_height_update()
+		if choice_card.visible:
+			choice_card.play_open_animation()
+	)
+	_nina_choice_popup = choice_card
 
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 10)
@@ -3145,10 +3443,28 @@ func _emit_display() -> void:
 func _section_label(t: String) -> Label:
 	var l := Label.new()
 	l.text = t
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.add_theme_font_size_override("font_size", 13)
 	l.add_theme_color_override("font_color", Color(0.95, 0.78, 0.36))
 	_section_lbls.append(l)
 	return l
+
+
+static func _configure_opt(opt: OptionButton) -> void:
+	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt.fit_to_longest_item = false
+	opt.clip_text = true
+	opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opt.custom_minimum_size = Vector2(100, 0)
+
+
+static func _make_flow_row(h_sep: int = 6, v_sep: int = 5) -> HFlowContainer:
+	var f := HFlowContainer.new()
+	f.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	f.add_theme_constant_override("h_separation", h_sep)
+	f.add_theme_constant_override("v_separation", v_sep)
+	return f
 
 
 func apply_settings_visuals(cfg: Dictionary, palette: Dictionary) -> void:
@@ -3206,6 +3522,9 @@ func apply_settings_visuals(cfg: Dictionary, palette: Dictionary) -> void:
 
 
 func _apply_palette_and_font(palette: Dictionary, font_fam: String, font_scale: float, ui_op: float) -> void:
+	var prev_font_scale := _current_font_scale
+	_current_font_scale = font_scale
+
 	var panel_bg: Color = palette.get("panel_bg", Color(0.025, 0.052, 0.105, 0.92))
 	panel_bg.a = ui_op
 	var panel_bd: Color = palette.get("panel_border", Color(0.28, 0.72, 0.96, 0.88))
@@ -3213,11 +3532,6 @@ func _apply_palette_and_font(palette: Dictionary, font_fam: String, font_scale: 
 	footer_bg.a = ui_op
 	var accent: Color = palette.get("accent", Color(0.32, 0.84, 1.0, 1.0))
 	var sec_hdr: Color = palette.get("section_hdr", Color(0.95, 0.78, 0.36, 1.0))
-	var text_col: Color = palette.get("text_main", Color(0.90, 0.95, 1.0, 1.0))
-	var in_bg: Color = palette.get("input_bg", Color(0.06, 0.10, 0.17, 0.96))
-	var in_bd: Color = palette.get("input_border", Color(0.26, 0.50, 0.74, 0.80))
-	var btn_bg: Color = palette.get("btn_bg", Color(0.09, 0.16, 0.27, 0.95))
-	var btn_hv: Color = palette.get("btn_hover", Color(0.14, 0.27, 0.44, 0.98))
 	var orb_b: Color = palette.get("orb_base", Color(0.08, 0.30, 0.68, 0.94))
 	var orb_a: Color = palette.get("orb_active", Color(0.20, 0.76, 1.0, 0.98))
 	var orb_r: Color = palette.get("orb_rim", Color(0.38, 0.88, 1.0, 1.0))
@@ -3235,50 +3549,49 @@ func _apply_palette_and_font(palette: Dictionary, font_fam: String, font_scale: 
 		else:
 			theme.default_font = null
 		theme.default_font_size = int(round(14.0 * font_scale))
+		_build_modern_theme_styles(theme, palette)
 
-		var btn_n := StyleBoxFlat.new()
-		btn_n.bg_color = btn_bg; btn_n.border_color = in_bd
-		btn_n.set_border_width_all(1); btn_n.set_corner_radius_all(5); btn_n.set_content_margin_all(5)
-		var btn_h := StyleBoxFlat.new()
-		btn_h.bg_color = btn_hv; btn_h.border_color = accent
-		btn_h.set_border_width_all(2); btn_h.set_corner_radius_all(5); btn_h.set_content_margin_all(5)
-		var btn_p := StyleBoxFlat.new()
-		btn_p.bg_color = orb_a.darkened(0.25); btn_p.border_color = sec_hdr
-		btn_p.set_border_width_all(2); btn_p.set_corner_radius_all(5); btn_p.set_content_margin_all(5)
-		for cls in ["Button", "OptionButton"]:
-			theme.set_stylebox("normal", cls, btn_n)
-			theme.set_stylebox("hover", cls, btn_h)
-			theme.set_stylebox("pressed", cls, btn_p)
-			theme.set_color("font_color", cls, text_col)
-			theme.set_color("font_hover_color", cls, Color.WHITE)
-		theme.set_color("font_color", "Label", text_col)
-		theme.set_color("font_color", "CheckBox", text_col)
-		theme.set_color("font_hover_color", "CheckBox", accent)
-		theme.set_stylebox("hover", "CheckBox", btn_h)
-		theme.set_stylebox("hover_pressed", "CheckBox", btn_h)
-
-		_normal_le_style.bg_color = in_bg
-		_normal_le_style.border_color = in_bd
-		_hover_le_style.bg_color = btn_hv
-		_hover_le_style.border_color = accent
-		theme.set_color("font_color", "LineEdit", text_col)
-
+	var fs_title := int(round(14.0 * font_scale))
+	var fs_sec := int(round(13.0 * font_scale))
+	var fs_small := int(round(12.0 * font_scale))
 	for cid in _component_cards.keys():
-		var card := _component_cards[cid] as PanelContainer
-		var sb := card.get_theme_stylebox("panel") as StyleBoxFlat
-		if sb != null:
-			sb.bg_color = panel_bg
-			sb.border_color = panel_bd
+		var card: Control = _component_cards[cid]
+		if card is GlassPanelCard:
+			(card as GlassPanelCard).configure_palette(panel_bg, panel_bd, accent)
+		else:
+			var sb := (card as PanelContainer).get_theme_stylebox("panel") as StyleBoxFlat
+			if sb != null:
+				sb.bg_color = panel_bg
+				sb.border_color = panel_bd
 	for cid in _component_title_lbls.keys():
-		(_component_title_lbls[cid] as Label).add_theme_color_override("font_color", accent)
+		var tlbl := _component_title_lbls[cid] as Label
+		tlbl.add_theme_color_override("font_color", accent)
+		tlbl.add_theme_font_size_override("font_size", fs_title)
 	for sl in _section_lbls:
 		if is_instance_valid(sl):
 			sl.add_theme_color_override("font_color", sec_hdr)
+			sl.add_theme_font_size_override("font_size", fs_sec)
+	for sml in _small_lbls:
+		if is_instance_valid(sml):
+			sml.add_theme_font_size_override("font_size", fs_small)
+	if settings_panel != null:
+		settings_panel.apply_font_scale(font_scale)
+	if _status_label != null:
+		_status_label.add_theme_font_size_override("font_size", fs_small)
 	if _footer_panel != null:
-		var fsb := _footer_panel.get_theme_stylebox("panel") as StyleBoxFlat
-		if fsb != null:
-			fsb.bg_color = footer_bg
-			fsb.border_color = panel_bd
+		if _footer_panel is GlassPanelCard:
+			(_footer_panel as GlassPanelCard).configure_palette(footer_bg, panel_bd, accent)
+		else:
+			var fsb := _footer_panel.get_theme_stylebox("panel") as StyleBoxFlat
+			if fsb != null:
+				fsb.bg_color = footer_bg
+				fsb.border_color = panel_bd
+	if _top_grab_bar != null:
+		_top_grab_bar.set_accent_color(accent)
+	if _bot_grab_bar != null:
+		_bot_grab_bar.set_accent_color(accent)
+	if _ribbon_overlay != null:
+		_ribbon_overlay.set_palette(orb_a, orb_r)
 	if _loupe_frame_style != null and not _loupe_dragging:
 		_loupe_frame_style.border_color = panel_bd
 	if _loupe_hint_lbl != null:
@@ -3287,6 +3600,9 @@ func _apply_palette_and_font(palette: Dictionary, font_fam: String, font_scale: 
 		if str(oid) == "exit":
 			continue
 		(_orb_buttons[oid] as BlueOrbButton).set_orb_colors(orb_b, orb_a, orb_r)
+
+	if not is_equal_approx(prev_font_scale, font_scale):
+		_request_height_update()
 
 
 func apply_localization() -> void:
@@ -3371,6 +3687,8 @@ func apply_localization() -> void:
 	for i in range(mini(sec_keys.size(), _section_lbls.size())):
 		if is_instance_valid(_section_lbls[i]):
 			_section_lbls[i].text = I18n.t(sec_keys[i])
+	if is_inside_tree():
+		_request_height_update()
 
 
 func _small_label(t: String, min_w: int = 0) -> Label:
@@ -3379,6 +3697,7 @@ func _small_label(t: String, min_w: int = 0) -> Label:
 	l.add_theme_font_size_override("font_size", 12)
 	if min_w > 0:
 		l.custom_minimum_size = Vector2(min_w, 0)
+	_small_lbls.append(l)
 	return l
 
 
@@ -3400,6 +3719,8 @@ func _make_check(t: String, pressed: bool, cb: Callable) -> CheckBox:
 	var c := CheckBox.new()
 	c.text = t
 	c.button_pressed = pressed
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	c.toggled.connect(func(_v):
 		if not _suppress_signals:
 			cb.call()

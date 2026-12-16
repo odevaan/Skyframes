@@ -39,6 +39,8 @@ const SHRINK_DURATION_SEC := 0.72 # Smooth lift from ground back to floating int
 
 const MOON_RADIUS := 0.148 # True Moon/Earth diameter ratio (0.273x)
 const MOON_ORBIT_OFFSET := Vector3(1.18, 0.18, -0.08) # ~1 Earth diameter clear beside Earth
+const CLOUD_OPACITY_NORMAL := 0.34
+const CLOUD_OPACITY_LP := 0.14
 
 const EARTH_DAY_PATH := "res://data/textures/earth_satellite_4k.jpg"
 const EARTH_DAY_FALLBACK_PATH := "res://data/textures/earth_blue_marble.jpg"
@@ -396,13 +398,14 @@ func _step_mode_transition(delta: float) -> void:
 
 	# Gently fade satellite cloud shell out during descent through the atmosphere so clouds never sit at knee height
 	if _clouds_mat != null and _clouds_mesh_mi != null:
+		var base_cloud_op := CLOUD_OPACITY_LP if layer_light_pollution else CLOUD_OPACITY_NORMAL
 		if _mode == GlobeMode.EXPANDING_TO_GROUND:
 			var cloud_fade := clampf(1.0 - u * 2.2, 0.0, 1.0)
-			_clouds_mat.set_shader_parameter("cloud_opacity", (0.22 if layer_light_pollution else 0.64) * cloud_fade)
+			_clouds_mat.set_shader_parameter("cloud_opacity", base_cloud_op * cloud_fade)
 			_clouds_mesh_mi.visible = layer_clouds and _has_clouds_tex and cloud_fade > 0.02
 		else:
 			var cloud_in := clampf((u - 0.55) / 0.45, 0.0, 1.0)
-			_clouds_mat.set_shader_parameter("cloud_opacity", (0.22 if layer_light_pollution else 0.64) * cloud_in)
+			_clouds_mat.set_shader_parameter("cloud_opacity", base_cloud_op * cloud_in)
 			_clouds_mesh_mi.visible = layer_clouds and _has_clouds_tex and cloud_in > 0.02
 
 	if u >= 1.0:
@@ -481,7 +484,7 @@ func _apply_layer_uniforms() -> void:
 		_atmo_mesh_mi.visible = false # Outer haze shell disabled for crisp satellite clarity
 	if _clouds_mat != null:
 		_clouds_mat.set_shader_parameter("day_night_enabled", 1.0 if layer_day_night else 0.0)
-		_clouds_mat.set_shader_parameter("cloud_opacity", 0.22 if layer_light_pollution else 0.64)
+		_clouds_mat.set_shader_parameter("cloud_opacity", CLOUD_OPACITY_LP if layer_light_pollution else CLOUD_OPACITY_NORMAL)
 	if _clouds_mesh_mi != null:
 		_clouds_mesh_mi.visible = is_floating and layer_clouds and _has_clouds_tex
 	if _site_pins_root != null:
@@ -802,6 +805,8 @@ func _build_moon_globe() -> void:
 	_moon_label.outline_size = 6
 	_moon_label.outline_modulate = Color(0.02, 0.05, 0.12, 0.95)
 	_moon_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_moon_label.render_priority = 14
+	_moon_label.outline_render_priority = 13
 	_moon_label.position = Vector3(0.0, MOON_RADIUS + 0.065, 0.0)
 	_moon_root.add_child(_moon_label)
 
@@ -823,11 +828,17 @@ func _build_info_card_3d() -> void:
 	var card := PanelContainer.new()
 	card.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.028, 0.055, 0.105, 0.94)
-	sb.border_color = Color(0.32, 0.80, 1.0, 0.95)
-	sb.set_border_width_all(3)
-	sb.set_corner_radius_all(12)
-	sb.set_content_margin_all(14)
+	sb.bg_color = Color(0.024, 0.050, 0.098, 0.94)
+	sb.border_color = Color(0.36, 0.84, 1.0, 0.92)
+	sb.border_width_top = 3
+	sb.border_width_left = 2
+	sb.border_width_right = 2
+	sb.border_width_bottom = 5
+	sb.set_corner_radius_all(14)
+	sb.set_content_margin_all(16)
+	sb.shadow_color = Color(0.0, 0.05, 0.16, 0.72)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0.0, 5.0)
 	card.add_theme_stylebox_override("panel", sb)
 	_info_card_vp.add_child(card)
 
@@ -1002,8 +1013,10 @@ func _build_graticule() -> void:
 		for s in range(segs):
 			var lon0 := -180.0 + 360.0 * float(s) / float(segs)
 			var lon1 := -180.0 + 360.0 * float(s + 1) / float(segs)
-			st.set_color(col); st.add_vertex(latlon_to_local(float(lat_i), lon0, r))
-			st.set_color(col); st.add_vertex(latlon_to_local(float(lat_i), lon1, r))
+			var p0 := latlon_to_local(float(lat_i), lon0, r)
+			var p1 := latlon_to_local(float(lat_i), lon1, r)
+			st.set_normal(p0.normalized()); st.set_color(col); st.add_vertex(p0)
+			st.set_normal(p1.normalized()); st.set_color(col); st.add_vertex(p1)
 
 	for lon_i in range(-180, 180, 30):
 		var col := col_pm if lon_i == 0 else col_grid
@@ -1011,17 +1024,17 @@ func _build_graticule() -> void:
 		for s in range(segs):
 			var lat0 := -90.0 + 180.0 * float(s) / float(segs)
 			var lat1 := -90.0 + 180.0 * float(s + 1) / float(segs)
-			st.set_color(col); st.add_vertex(latlon_to_local(lat0, float(lon_i), r))
-			st.set_color(col); st.add_vertex(latlon_to_local(lat1, float(lon_i), r))
+			var p0 := latlon_to_local(lat0, float(lon_i), r)
+			var p1 := latlon_to_local(lat1, float(lon_i), r)
+			st.set_normal(p0.normalized()); st.set_color(col); st.add_vertex(p0)
+			st.set_normal(p1.normalized()); st.set_color(col); st.add_vertex(p1)
 
 	_graticule_mi = MeshInstance3D.new()
 	_graticule_mi.name = "EarthGraticule"
 	_graticule_mi.layers = 2
 	_graticule_mi.mesh = st.commit()
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/earth_graticule.gdshader")
 	mat.render_priority = 10
 	_graticule_mi.material_override = mat
 	_globe_pivot.add_child(_graticule_mi)
@@ -1156,10 +1169,15 @@ func _build_labels() -> void:
 	_hover_label.layers = 2
 	_hover_label.font_size = 24
 	_hover_label.pixel_size = 0.0012
-	_hover_label.modulate = Color(0.45, 1.0, 0.78, 1.0)
-	_hover_label.outline_size = 6
+	_hover_label.modulate = Color(0.52, 1.0, 0.82, 1.0)
+	_hover_label.outline_size = 10
+	_hover_label.outline_modulate = Color(0.01, 0.04, 0.10, 0.96)
 	_hover_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_hover_label.no_depth_test = true
+	# Strictly above Earth (8), Clouds (9), Graticule (10), and Pins (11-12) so hover text NEVER renders behind the globe
+	_hover_label.render_priority = 16
+	_hover_label.outline_render_priority = 15
+	_hover_label.offset = Vector2(0.0, 26.0)
 	_hover_label.visible = false
 	_globe_pivot.add_child(_hover_label)
 
@@ -1170,8 +1188,11 @@ func _build_labels() -> void:
 	_title_label.font_size = 24
 	_title_label.pixel_size = 0.00125
 	_title_label.modulate = Color(0.65, 0.94, 1.0, 0.96)
-	_title_label.outline_size = 6
+	_title_label.outline_size = 8
+	_title_label.outline_modulate = Color(0.01, 0.04, 0.10, 0.95)
 	_title_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_title_label.render_priority = 14
+	_title_label.outline_render_priority = 13
 	_title_label.position = Vector3(0.0, GLOBE_RADIUS + 0.085, 0.0)
 	add_child(_title_label)
 

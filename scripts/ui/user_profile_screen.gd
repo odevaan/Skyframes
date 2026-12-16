@@ -90,11 +90,17 @@ func refresh_profiles() -> void:
 
 		var card := PanelContainer.new()
 		var csb := StyleBoxFlat.new()
-		csb.bg_color = Color(0.06, 0.12, 0.22, 0.94) if is_active else Color(0.04, 0.08, 0.15, 0.90)
-		csb.border_color = Color(0.95, 0.78, 0.36, 0.95) if is_active else Color(0.28, 0.62, 0.88, 0.72)
-		csb.set_border_width_all(2 if is_active else 1)
-		csb.set_corner_radius_all(10)
-		csb.set_content_margin_all(10)
+		csb.bg_color = Color(0.058, 0.115, 0.215, 0.95) if is_active else Color(0.036, 0.072, 0.145, 0.92)
+		csb.border_color = Color(0.95, 0.78, 0.36, 0.96) if is_active else Color(0.30, 0.66, 0.92, 0.78)
+		csb.border_width_top = 2
+		csb.border_width_left = 2 if is_active else 1
+		csb.border_width_right = 2 if is_active else 1
+		csb.border_width_bottom = 4
+		csb.set_corner_radius_all(12)
+		csb.set_content_margin_all(11)
+		csb.shadow_color = Color(0.95, 0.78, 0.36, 0.22) if is_active else Color(0.0, 0.03, 0.10, 0.52)
+		csb.shadow_size = 10 if is_active else 8
+		csb.shadow_offset = Vector2(0.0, 3.0)
 		card.add_theme_stylebox_override("panel", csb)
 
 		var row := HBoxContainer.new()
@@ -255,28 +261,34 @@ func apply_localization() -> void:
 
 func _apply_theme() -> void:
 	var panel_sb := StyleBoxFlat.new()
-	panel_sb.bg_color = Color(0.028, 0.052, 0.105, 0.95)
-	panel_sb.border_color = Color(0.84, 0.68, 0.36, 0.92)
-	panel_sb.border_width_top = 3
+	panel_sb.bg_color = Color(0.025, 0.048, 0.098, 0.95)
+	panel_sb.border_color = Color(0.86, 0.70, 0.38, 0.94)
+	panel_sb.border_width_top = 2
 	panel_sb.border_width_left = 2
 	panel_sb.border_width_right = 2
-	panel_sb.border_width_bottom = 2
-	panel_sb.set_corner_radius_all(14)
-	panel_sb.set_content_margin_all(16)
-	panel_sb.shadow_color = Color(0.0, 0.04, 0.14, 0.72)
-	panel_sb.shadow_size = 18
+	panel_sb.border_width_bottom = 6
+	panel_sb.set_corner_radius_all(16)
+	panel_sb.set_content_margin_all(18)
+	panel_sb.shadow_color = Color(0.0, 0.03, 0.12, 0.78)
+	panel_sb.shadow_size = 24
+	panel_sb.shadow_offset = Vector2(0.0, 10.0)
 	add_theme_stylebox_override("panel", panel_sb)
 
 	var t := Theme.new()
 	var btn_n := StyleBoxFlat.new()
 	btn_n.bg_color = Color(0.09, 0.16, 0.28, 0.96); btn_n.border_color = Color(0.32, 0.56, 0.80, 0.85)
-	btn_n.set_border_width_all(1); btn_n.set_corner_radius_all(6); btn_n.set_content_margin_all(6)
+	btn_n.border_width_top = 1; btn_n.border_width_left = 1; btn_n.border_width_right = 1; btn_n.border_width_bottom = 3
+	btn_n.set_corner_radius_all(7); btn_n.set_content_margin_all(7)
+	btn_n.shadow_color = Color(0.0, 0.02, 0.08, 0.45); btn_n.shadow_size = 5; btn_n.shadow_offset = Vector2(0.0, 2.0)
 	var btn_h := StyleBoxFlat.new()
 	btn_h.bg_color = Color(0.16, 0.34, 0.54, 1.0); btn_h.border_color = Color(0.42, 0.94, 1.0, 1.0)
-	btn_h.set_border_width_all(2); btn_h.set_corner_radius_all(6); btn_h.set_content_margin_all(6)
+	btn_h.border_width_top = 2; btn_h.border_width_left = 1; btn_h.border_width_right = 1; btn_h.border_width_bottom = 3
+	btn_h.set_corner_radius_all(7); btn_h.set_content_margin_all(7)
+	btn_h.shadow_color = Color(0.38, 0.90, 1.0, 0.35); btn_h.shadow_size = 9; btn_h.shadow_offset = Vector2.ZERO
 	var btn_p := StyleBoxFlat.new()
 	btn_p.bg_color = Color(0.22, 0.54, 0.76, 1.0); btn_p.border_color = Color(0.98, 0.84, 0.38, 1.0)
-	btn_p.set_border_width_all(2); btn_p.set_corner_radius_all(6); btn_p.set_content_margin_all(6)
+	btn_p.border_width_top = 2; btn_p.border_width_left = 1; btn_p.border_width_right = 1; btn_p.border_width_bottom = 1
+	btn_p.set_corner_radius_all(7); btn_p.set_content_margin_all(7)
 	t.set_stylebox("normal", "Button", btn_n)
 	t.set_stylebox("hover", "Button", btn_h)
 	t.set_stylebox("pressed", "Button", btn_p)
@@ -284,18 +296,36 @@ func _apply_theme() -> void:
 	t.set_color("font_hover_color", "Button", Color.WHITE)
 
 	var le_n := StyleBoxFlat.new()
-	le_n.bg_color = Color(0.05, 0.09, 0.16, 1.0); le_n.border_color = Color(0.30, 0.54, 0.78, 0.90)
-	le_n.set_border_width_all(1); le_n.set_corner_radius_all(5); le_n.set_content_margin_all(6)
+	le_n.bg_color = Color(0.04, 0.075, 0.14, 1.0); le_n.border_color = Color(0.30, 0.54, 0.78, 0.90)
+	le_n.border_width_top = 2; le_n.border_width_left = 1; le_n.border_width_right = 1; le_n.border_width_bottom = 1
+	le_n.set_corner_radius_all(6); le_n.set_content_margin_all(7)
 	_hover_le_style = StyleBoxFlat.new()
-	_hover_le_style.bg_color = Color(0.11, 0.22, 0.38, 1.0); _hover_le_style.border_color = Color(0.40, 0.96, 1.0, 1.0)
-	_hover_le_style.set_border_width_all(2); _hover_le_style.set_corner_radius_all(5); _hover_le_style.set_content_margin_all(6)
+	_hover_le_style.bg_color = Color(0.10, 0.20, 0.36, 1.0); _hover_le_style.border_color = Color(0.40, 0.96, 1.0, 1.0)
+	_hover_le_style.set_border_width_all(2); _hover_le_style.set_corner_radius_all(6); _hover_le_style.set_content_margin_all(7)
+	_hover_le_style.shadow_color = Color(0.38, 0.92, 1.0, 0.30); _hover_le_style.shadow_size = 7
 	var le_f := _hover_le_style.duplicate()
 	le_f.border_color = Color(0.98, 0.84, 0.34, 1.0)
+	le_f.shadow_color = Color(0.98, 0.84, 0.34, 0.32)
 	t.set_stylebox("normal", "LineEdit", le_n)
 	t.set_stylebox("focus", "LineEdit", le_f)
 	t.set_color("font_color", "LineEdit", Color(0.95, 0.98, 1.0))
 	t.set_color("font_color", "Label", Color(0.90, 0.95, 1.0))
 	t.set_color("font_color", "CheckBox", Color(0.90, 0.95, 1.0))
+
+	var sb_track := StyleBoxFlat.new()
+	sb_track.bg_color = Color(0.04, 0.08, 0.15, 0.32)
+	sb_track.set_corner_radius_all(4)
+	sb_track.content_margin_left = 3; sb_track.content_margin_right = 3
+	var sb_grab := StyleBoxFlat.new()
+	sb_grab.bg_color = Color(0.36, 0.72, 0.96, 0.48)
+	sb_grab.set_corner_radius_all(4)
+	var sb_grab_h := StyleBoxFlat.new()
+	sb_grab_h.bg_color = Color(0.42, 0.92, 1.0, 0.85)
+	sb_grab_h.set_corner_radius_all(4)
+	t.set_stylebox("scroll", "VScrollBar", sb_track)
+	t.set_stylebox("grabber", "VScrollBar", sb_grab)
+	t.set_stylebox("grabber_highlight", "VScrollBar", sb_grab_h)
+	t.set_stylebox("grabber_pressed", "VScrollBar", sb_grab_h)
 	theme = t
 
 

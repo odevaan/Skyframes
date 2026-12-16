@@ -15,7 +15,7 @@ signal orb_clicked(orb_id: String)
 
 const MIN_HEIGHT_PX := 260
 const MAX_HEIGHT_PX := 2000 # ~100 text rows cap; taller content scrolls via right thumbstick
-const MAX_WIDTH_PX := 3400 # Room for standard columns + 2x-wide square Loupe column
+const MAX_WIDTH_PX := 4200 # Room for enlarged-font columns + 2x-wide square Loupe column
 const DOUBLE_CLICK_MS := 500
 const DOUBLE_CLICK_MAX_DIST := 32.0
 
@@ -38,6 +38,8 @@ const ORB_SPECS := [
 
 var sub_viewport: SubViewport
 var quad_mesh: MeshInstance3D
+var _panel_backing_mesh: MeshInstance3D
+var _panel_backing_mat: StandardMaterial3D
 var hit_body: StaticBody3D
 var _hit_col: CollisionShape3D
 var _mounted_ctrl: Control = null
@@ -45,8 +47,9 @@ var _profile_gate_mode: bool = false
 var _profile_gate_ctrl: Control = null
 
 var _orb_root: Node3D
-var _orbs: Dictionary = {} # id -> { pivot, mesh, mat, ring, hover_lbl, connector, base_radius, is_active, is_util }
+var _orbs: Dictionary = {} # id -> { pivot, mesh, mat, ring, hover_lbl, connector, ribbon_mat, ... }
 var _hovered_orb_id: String = ""
+var _ribbon_shader: Shader
 
 var _grab_top_pivot: Node3D
 var _grab_top_mesh: MeshInstance3D
@@ -57,6 +60,9 @@ var _grab_bot_col: CollisionShape3D
 var _grab_mat: StandardMaterial3D
 var _grab_hovered: bool = false
 var _grab_active: bool = false
+var _grab_anim_energy: float = 0.0
+var _grab_base_color: Color = Color(0.55, 0.78, 0.96, 0.76)
+var _grab_accent_color: Color = Color(0.28, 0.72, 1.0, 1.0)
 
 var _overlay: _VrPointerOverlay
 var _last_pos: Vector2 = Vector2.ZERO
@@ -65,7 +71,9 @@ var _pointer_inside: bool = false
 var _last_click_time_ms: int = 0
 var _last_click_pos: Vector2 = Vector2(-9999.0, -9999.0)
 var _panel_visible_open: bool = true
+var _was_panel_open: bool = false
 var _panel_center_y: float = -0.60
+var _vis_panel_size: Vector2 = Vector2(0.72, 1.32)
 var _scroll_accum_px: float = 0.0
 var _active_component_order: Array[String] = ["planner"]
 
@@ -78,8 +86,27 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	# Smooth animated scale & hover/active transitions on 3D PBR glass orbs
-	var k := clampf(delta * 14.0, 0.0, 1.0)
+	var k := 1.0 - exp(-18.0 * delta)
+	var k_pos := 1.0 - exp(-20.0 * delta)
+
+	# 1. Swift animated resizing of 3D panel quad + beveled physical glass backing chassis
+	if _panel_visible_open and quad_mesh != null:
+		if _vis_panel_size.distance_to(panel_size_meters) > 0.0015:
+			_vis_panel_size = _vis_panel_size.lerp(panel_size_meters, k)
+			_apply_visual_panel_geometry()
+		elif _vis_panel_size != panel_size_meters:
+			_vis_panel_size = panel_size_meters
+			_apply_visual_panel_geometry()
+
+	# 2. Smooth grab bar glow transition
+	var tgt_grab := 1.0 if _grab_active else (0.58 if _grab_hovered else 0.0)
+	if absf(_grab_anim_energy - tgt_grab) > 0.004:
+		_grab_anim_energy = lerpf(_grab_anim_energy, tgt_grab, k)
+		if _grab_mat != null:
+			_grab_mat.albedo_color = _grab_base_color.lerp(Color(0.55, 0.96, 1.0, 0.98), _grab_anim_energy)
+			_grab_mat.emission_energy_multiplier = lerpf(0.45, 1.65, _grab_anim_energy)
+
+	# 3. Smooth animated scale, hover/active glow, rotating orbital rings & flowing 3D tab ribbons
 	for oid in _orbs.keys():
 		var entry: Dictionary = _orbs[oid]
 		var piv := entry["pivot"] as Node3D
@@ -100,6 +127,83 @@ func _process(delta: float) -> void:
 			cur_h = lerpf(cur_h, target_h, k)
 			entry["anim_hover"] = cur_h
 			mat.set_shader_parameter("is_hovered", cur_h)
+
+		# Smooth animated orbital ring pop & gentle rotation
+		var ring := entry["ring"] as MeshInstance3D
+		if ring != null:
+			var r_tgt := 1.0 if bool(entry["is_active"]) else 0.0
+			var r_cur := float(entry.get("ring_anim", 0.0))
+			if absf(r_cur - r_tgt) > 0.004:
+				r_cur = lerpf(r_cur, r_tgt, k)
+				entry["ring_anim"] = r_cur
+				ring.scale = Vector3.ONE * maxf(0.05, r_cur)
+				ring.visible = r_cur > 0.04
+			if ring.visible:
+				ring.rotate_z(delta * 0.42)
+
+		# Flowing 3D ribbon unfurl / retract / horizontal glide animation
+		var conn := entry["connector"] as MeshInstance3D
+		var rmat := entry.get("ribbon_mat", null) as ShaderMaterial
+		if conn == null or rmat == null:
+			continue
+		var rib_on := bool(entry.get("rib_active", false))
+		var tgt_ra := 1.0 if rib_on else 0.0
+		var tgt_ru := 1.0 if rib_on else 0.0
+		var cur_ra := float(entry.get("rib_alpha", 0.0))
+		var cur_ru := float(entry.get("rib_unfurl", 0.0))
+		var cur_rh := float(entry.get("rib_hover", 0.0))
+
+		if absf(cur_ra - tgt_ra) > 0.004:
+			cur_ra = lerpf(cur_ra, tgt_ra, k)
+			entry["rib_alpha"] = cur_ra
+			rmat.set_shader_parameter("ribbon_alpha", cur_ra)
+		elif cur_ra != tgt_ra:
+			entry["rib_alpha"] = tgt_ra
+			rmat.set_shader_parameter("ribbon_alpha", tgt_ra)
+
+		if absf(cur_ru - tgt_ru) > 0.004:
+			cur_ru = lerpf(cur_ru, tgt_ru, k)
+			entry["rib_unfurl"] = cur_ru
+			rmat.set_shader_parameter("unfurl", cur_ru)
+		elif cur_ru != tgt_ru:
+			entry["rib_unfurl"] = tgt_ru
+			rmat.set_shader_parameter("unfurl", tgt_ru)
+
+		if absf(cur_rh - target_h) > 0.004:
+			cur_rh = lerpf(cur_rh, target_h, k)
+			entry["rib_hover"] = cur_rh
+			rmat.set_shader_parameter("hover_boost", cur_rh)
+
+		var want_vis := (float(entry.get("rib_alpha", 0.0)) > 0.015 and float(entry.get("rib_unfurl", 0.0)) > 0.02 and not _profile_gate_mode)
+		conn.visible = want_vis
+		if want_vis:
+			var rad := float(entry["base_radius"])
+			var tgt_tl := piv.position.x - rad * 0.95
+			var tgt_tr := piv.position.x + rad * 0.95
+			var tgt_bl := float(entry.get("rib_tgt_bl", tgt_tl))
+			var tgt_br := float(entry.get("rib_tgt_br", tgt_tr))
+			var c_tl := float(entry.get("rib_cur_tl", tgt_tl))
+			var c_tr := float(entry.get("rib_cur_tr", tgt_tr))
+			var c_bl := float(entry.get("rib_cur_bl", tgt_bl))
+			var c_br := float(entry.get("rib_cur_br", tgt_br))
+			var moved := (
+				absf(c_tl - tgt_tl) > 0.0006
+				or absf(c_tr - tgt_tr) > 0.0006
+				or absf(c_bl - tgt_bl) > 0.0006
+				or absf(c_br - tgt_br) > 0.0006
+				or not bool(entry.get("rib_mesh_built", false))
+			)
+			if moved:
+				c_tl = lerpf(c_tl, tgt_tl, k_pos)
+				c_tr = lerpf(c_tr, tgt_tr, k_pos)
+				c_bl = lerpf(c_bl, tgt_bl, k_pos)
+				c_br = lerpf(c_br, tgt_br, k_pos)
+				entry["rib_cur_tl"] = c_tl
+				entry["rib_cur_tr"] = c_tr
+				entry["rib_cur_bl"] = c_bl
+				entry["rib_cur_br"] = c_br
+				entry["rib_mesh_built"] = true
+				conn.mesh = _build_3d_ribbon_mesh(c_tl, c_tr, -rad * 0.12, c_bl, c_br, PANEL_TOP_Y + 0.002)
 
 
 func _build_subviewport_and_quad() -> void:
@@ -133,6 +237,27 @@ func _build_subviewport_and_quad() -> void:
 	quad_mesh.mesh = q
 	quad_mesh.material_override = mat
 	add_child(quad_mesh)
+
+	# Sleek physical 3D beveled smoked-glass backing slab behind the UI quad for true VR depth
+	_panel_backing_mesh = MeshInstance3D.new()
+	_panel_backing_mesh.name = "VrUiGlassChassis"
+	_panel_backing_mesh.layers = 2
+	var bq := BoxMesh.new()
+	bq.size = Vector3(panel_size_meters.x + 0.016, panel_size_meters.y + 0.016, 0.016)
+	_panel_backing_mat = StandardMaterial3D.new()
+	_panel_backing_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_panel_backing_mat.albedo_color = Color(0.024, 0.058, 0.13, 0.74)
+	_panel_backing_mat.metallic = 0.52
+	_panel_backing_mat.roughness = 0.20
+	_panel_backing_mat.clearcoat = 0.90
+	_panel_backing_mat.clearcoat_roughness = 0.09
+	_panel_backing_mat.emission_enabled = true
+	_panel_backing_mat.emission = Color(0.18, 0.54, 0.86)
+	_panel_backing_mat.emission_energy_multiplier = 0.34
+	_panel_backing_mat.render_priority = 8
+	_panel_backing_mesh.mesh = bq
+	_panel_backing_mesh.material_override = _panel_backing_mat
+	add_child(_panel_backing_mesh)
 
 	hit_body = StaticBody3D.new()
 	hit_body.name = "VrUiCollider"
@@ -211,6 +336,7 @@ func _build_3d_blue_orbs() -> void:
 	add_child(_orb_root)
 
 	var orb_shader: Shader = load("res://shaders/ui_orb.gdshader")
+	_ribbon_shader = load("res://shaders/ui_ribbon.gdshader")
 	var n_total := ORB_SPECS.size()
 	for idx in range(n_total):
 		var spec: Dictionary = ORB_SPECS[idx]
@@ -263,18 +389,38 @@ func _build_3d_blue_orbs() -> void:
 		ring.visible = false
 		pivot.add_child(ring)
 
-		# Crisp icon glyph floating slightly on the front face of the 3D sphere
-		var glyph_lbl := Label3D.new()
-		glyph_lbl.layers = 2
-		glyph_lbl.text = str(spec["glyph"])
-		glyph_lbl.font_size = 54 if not is_util else 40
-		glyph_lbl.pixel_size = 0.00085
-		glyph_lbl.position = Vector3(0.0, 0.0, rad + 0.006)
-		glyph_lbl.modulate = Color(0.96, 0.99, 1.0, 1.0)
-		glyph_lbl.outline_size = 8
-		glyph_lbl.outline_modulate = Color(0.02, 0.06, 0.16, 0.85)
-		glyph_lbl.render_priority = 12
-		pivot.add_child(glyph_lbl)
+		# Crisp custom vector icon quad (or Label3D glyph for Settings/Catalog/Keys/Exit) on front face of 3D sphere
+		if OrbIconRenderer.has_custom_icon(oid):
+			var icon_tex := OrbIconRenderer.get_icon_texture(oid)
+			if icon_tex != null:
+				var icon_mi := MeshInstance3D.new()
+				icon_mi.name = "IconQuad_" + oid
+				icon_mi.layers = 2
+				var iq := QuadMesh.new()
+				var icon_side := rad * 1.44
+				iq.size = Vector2(icon_side, icon_side)
+				var imat := StandardMaterial3D.new()
+				imat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				imat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				imat.albedo_texture = icon_tex
+				imat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+				imat.render_priority = 12
+				icon_mi.mesh = iq
+				icon_mi.material_override = imat
+				icon_mi.position = Vector3(0.0, 0.0, rad + 0.006)
+				pivot.add_child(icon_mi)
+		else:
+			var glyph_lbl := Label3D.new()
+			glyph_lbl.layers = 2
+			glyph_lbl.text = str(spec["glyph"])
+			glyph_lbl.font_size = 54 if not is_util else 40
+			glyph_lbl.pixel_size = 0.00085
+			glyph_lbl.position = Vector3(0.0, 0.0, rad + 0.006)
+			glyph_lbl.modulate = Color(0.96, 0.99, 1.0, 1.0)
+			glyph_lbl.outline_size = 8
+			glyph_lbl.outline_modulate = Color(0.02, 0.06, 0.16, 0.85)
+			glyph_lbl.render_priority = 12
+			pivot.add_child(glyph_lbl)
 
 		# Component name text shown directly UNDER the spherical icon on pointer hover!
 		var hover_lbl := Label3D.new()
@@ -290,20 +436,19 @@ func _build_3d_blue_orbs() -> void:
 		hover_lbl.visible = false
 		pivot.add_child(hover_lbl)
 
-		# Subtle glowing vertical connector ray down toward the open column when active
+		# Flowing translucent 3D curved light-ribbon connecting sphere width -> top of respective tab
 		var conn := MeshInstance3D.new()
+		conn.name = "Ribbon_" + oid
 		conn.layers = 2
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.0022
-		cm.bottom_radius = 0.0022
-		cm.height = 0.08
-		var cmat := StandardMaterial3D.new()
-		cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		cmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		cmat.albedo_color = Color(0.32, 0.86, 1.0, 0.55)
-		cmat.render_priority = 9
-		conn.mesh = cm
-		conn.material_override = cmat
+		var rib_mat := ShaderMaterial.new()
+		rib_mat.shader = _ribbon_shader
+		rib_mat.set_shader_parameter("ribbon_color", spec["active"])
+		rib_mat.set_shader_parameter("edge_color", Color(0.56, 0.96, 1.0, 1.0))
+		rib_mat.set_shader_parameter("ribbon_alpha", 0.0)
+		rib_mat.set_shader_parameter("unfurl", 0.0)
+		rib_mat.set_shader_parameter("hover_boost", 0.0)
+		rib_mat.render_priority = 9
+		conn.material_override = rib_mat
 		conn.visible = false
 		_orb_root.add_child(conn)
 
@@ -328,9 +473,16 @@ func _build_3d_blue_orbs() -> void:
 			"ring": ring,
 			"hover_lbl": hover_lbl,
 			"connector": conn,
+			"ribbon_mat": rib_mat,
 			"base_radius": rad,
 			"is_active": false,
 			"is_util": is_util,
+			"ring_anim": 0.0,
+			"rib_active": false,
+			"rib_alpha": 0.0,
+			"rib_unfurl": 0.0,
+			"rib_hover": 0.0,
+			"rib_mesh_built": false,
 		}
 	_reposition_3d_orbs()
 
@@ -454,12 +606,9 @@ func set_component_states(states: Dictionary) -> void:
 		entry["is_active"] = on
 		if on and not bool(entry["is_util"]):
 			_active_component_order.append(oid)
-		var mat := entry["mat"] as ShaderMaterial
-		if mat != null:
-			mat.set_shader_parameter("is_active", 1.0 if on else 0.0)
 		var ring := entry["ring"] as MeshInstance3D
-		if ring != null:
-			ring.visible = on
+		if ring != null and on:
+			ring.visible = true
 		_refresh_orb_scale(oid)
 	_update_layout_geometry()
 
@@ -486,16 +635,6 @@ func set_grab_bar_visual(hovered: bool, grabbed: bool) -> void:
 		return
 	_grab_hovered = hovered
 	_grab_active = grabbed
-	if _grab_mat != null:
-		if grabbed:
-			_grab_mat.albedo_color = Color(0.45, 0.96, 1.0, 0.98)
-			_grab_mat.emission_energy_multiplier = 1.65
-		elif hovered:
-			_grab_mat.albedo_color = Color(0.58, 0.92, 1.0, 0.92)
-			_grab_mat.emission_energy_multiplier = 1.15
-		else:
-			_grab_mat.albedo_color = Color(0.55, 0.78, 0.96, 0.76)
-			_grab_mat.emission_energy_multiplier = 0.45
 
 
 func emit_orb_click(orb_id: String) -> void:
@@ -514,6 +653,16 @@ func apply_theme_palette(palette: Dictionary) -> void:
 	var ob: Color = palette.get("orb_base", Color(0.08, 0.30, 0.68, 0.94))
 	var oa: Color = palette.get("orb_active", Color(0.20, 0.76, 1.0, 0.98))
 	var orim: Color = palette.get("orb_rim", Color(0.38, 0.88, 1.0, 1.0))
+	var pbg: Color = palette.get("panel_bg", Color(0.025, 0.052, 0.105, 0.92))
+	var pbd: Color = palette.get("panel_border", Color(0.28, 0.72, 0.96, 0.88))
+	_grab_accent_color = orim
+	_grab_base_color = Color(orim.r * 0.78, orim.g * 0.85, orim.b * 0.96, 0.76)
+	if _grab_mat != null:
+		_grab_mat.emission = orim
+		_grab_mat.albedo_color = _grab_base_color
+	if _panel_backing_mat != null:
+		_panel_backing_mat.albedo_color = Color(pbg.r, pbg.g, pbg.b, 0.68)
+		_panel_backing_mat.emission = pbd * 0.55
 	for oid in _orbs.keys():
 		if str(oid) == "exit":
 			continue
@@ -528,6 +677,10 @@ func apply_theme_palette(palette: Dictionary) -> void:
 			var rmat := ring.material_override as StandardMaterial3D
 			rmat.albedo_color = Color(orim.r, orim.g, orim.b, 0.92)
 			rmat.emission = orim
+		var rib_mat := entry.get("ribbon_mat", null) as ShaderMaterial
+		if rib_mat != null:
+			rib_mat.set_shader_parameter("ribbon_color", oa)
+			rib_mat.set_shader_parameter("edge_color", orim.lerp(Color.WHITE, 0.25))
 
 
 func set_enabled_modules(mods: Dictionary) -> void:
@@ -594,21 +747,45 @@ func set_dynamic_size_px(target_size_px: Vector2i) -> void:
 	_update_layout_geometry()
 
 
+func _apply_visual_panel_geometry() -> void:
+	var top_anchor_y := 0.18 if _profile_gate_mode else PANEL_TOP_Y
+	var vis_center_y := top_anchor_y - _vis_panel_size.y * 0.5
+	if quad_mesh != null:
+		var q := quad_mesh.mesh as QuadMesh
+		if q != null:
+			q.size = _vis_panel_size
+		quad_mesh.position = Vector3(0.0, vis_center_y, 0.0)
+	if _panel_backing_mesh != null:
+		var bq := _panel_backing_mesh.mesh as BoxMesh
+		if bq != null:
+			bq.size = Vector3(_vis_panel_size.x + 0.016, _vis_panel_size.y + 0.016, 0.016)
+		_panel_backing_mesh.position = Vector3(0.0, vis_center_y, -0.010)
+	if _grab_bot_pivot != null and _panel_visible_open:
+		var vis_bot_y := top_anchor_y - _vis_panel_size.y - 0.055
+		_grab_bot_pivot.position = Vector3(0.0, vis_bot_y, 0.0)
+
+
 func _update_layout_geometry() -> void:
 	if quad_mesh == null or hit_body == null:
 		return
 
+	var opening_now := _panel_visible_open and not _was_panel_open
+	_was_panel_open = _panel_visible_open
+
 	quad_mesh.visible = _panel_visible_open
+	if _panel_backing_mesh != null:
+		_panel_backing_mesh.visible = _panel_visible_open
 	if _hit_col != null:
 		_hit_col.disabled = not _panel_visible_open
 
 	if _panel_visible_open:
 		var top_anchor_y := 0.18 if _profile_gate_mode else PANEL_TOP_Y
 		_panel_center_y = top_anchor_y - panel_size_meters.y * 0.5
-		var q := quad_mesh.mesh as QuadMesh
-		if q != null:
-			q.size = panel_size_meters
-		quad_mesh.position = Vector3(0.0, _panel_center_y, 0.0)
+		if _profile_gate_mode:
+			_vis_panel_size = panel_size_meters
+		elif opening_now:
+			_vis_panel_size = Vector2(panel_size_meters.x * 0.94, panel_size_meters.y * 0.88)
+		_apply_visual_panel_geometry()
 		if _hit_col != null and _hit_col.shape is BoxShape3D:
 			(_hit_col.shape as BoxShape3D).size = Vector3(panel_size_meters.x, panel_size_meters.y, 0.02)
 		hit_body.position = Vector3(0.0, _panel_center_y, 0.0)
@@ -623,25 +800,35 @@ func _update_layout_geometry() -> void:
 		(_grab_top_mesh.mesh as CapsuleMesh).height = bar_len
 		(_grab_top_col.shape as BoxShape3D).size = Vector3(bar_len + 0.08, 0.062, 0.055)
 	if _grab_bot_pivot != null:
-		_grab_bot_pivot.position = Vector3(0.0, bot_y, 0.0)
+		if not _panel_visible_open or _profile_gate_mode:
+			_grab_bot_pivot.position = Vector3(0.0, bot_y, 0.0)
 		(_grab_bot_mesh.mesh as CapsuleMesh).height = bar_len
 		(_grab_bot_col.shape as BoxShape3D).size = Vector3(bar_len + 0.08, 0.062, 0.055)
 
-	# Update subtle glowing connector beams from each active 3D sphere down to its weighted open column
+	# Update flowing 3D ribbon targets connecting each active sphere's full width -> top of its open column
 	if _profile_gate_mode:
 		for oid in _orbs.keys():
-			var conn := (_orbs[oid] as Dictionary)["connector"] as MeshInstance3D
+			var entry: Dictionary = _orbs[oid]
+			entry["rib_active"] = false
+			entry["rib_alpha"] = 0.0
+			entry["rib_unfurl"] = 0.0
+			var conn := entry["connector"] as MeshInstance3D
 			if conn != null:
 				conn.visible = false
 		return
+
 	var total_weight := 0.0
 	for cid in _active_component_order:
 		total_weight += 2.0 if cid == "loupe" else 1.0
 	var accum_w := 0.0
-	var col_center_frac: Dictionary = {}
+	var col_span: Dictionary = {} # cid -> Vector2(left_x, right_x)
 	for cid in _active_component_order:
 		var cw := 2.0 if cid == "loupe" else 1.0
-		col_center_frac[cid] = ((accum_w + cw * 0.5) / maxf(1.0, total_weight)) - 0.5
+		var f0 := (accum_w / maxf(1.0, total_weight)) - 0.5
+		var f1 := ((accum_w + cw) / maxf(1.0, total_weight)) - 0.5
+		var col_w_m := (f1 - f0) * panel_size_meters.x
+		var inset_m := clampf(col_w_m * 0.07, 0.018, 0.042)
+		col_span[cid] = Vector2(f0 * panel_size_meters.x + inset_m, f1 * panel_size_meters.x - inset_m)
 		accum_w += cw
 
 	for oid in _orbs.keys():
@@ -649,20 +836,90 @@ func _update_layout_geometry() -> void:
 		var conn := entry["connector"] as MeshInstance3D
 		if conn == null:
 			continue
-		if not _panel_visible_open or not col_center_frac.has(oid):
-			conn.visible = false
+		var is_open := _panel_visible_open and col_span.has(oid)
+		var was_open := bool(entry.get("rib_active", false))
+		entry["rib_active"] = is_open
+		if not is_open:
 			continue
-		var p_orb := (entry["pivot"] as Node3D).position + Vector3(0.0, -float(entry["base_radius"]) * 1.15, 0.0)
-		var p_col := Vector3(float(col_center_frac[oid]) * panel_size_meters.x, PANEL_TOP_Y + 0.004, 0.0)
-		var diff := p_col - p_orb
-		var dist := diff.length()
-		if dist < 0.01:
-			conn.visible = false
-			continue
-		conn.visible = true
-		(conn.mesh as CylinderMesh).height = dist
-		conn.position = (p_orb + p_col) * 0.5
-		conn.quaternion = Quaternion(Vector3.UP, diff.normalized())
+		var piv := entry["pivot"] as Node3D
+		var rad := float(entry["base_radius"])
+		var sp: Vector2 = col_span[oid]
+		var tl := piv.position.x - rad * 0.95
+		var tr := piv.position.x + rad * 0.95
+		entry["rib_tgt_bl"] = sp.x
+		entry["rib_tgt_br"] = sp.y
+		if not was_open or float(entry.get("rib_alpha", 0.0)) < 0.05:
+			entry["rib_cur_tl"] = tl
+			entry["rib_cur_tr"] = tr
+			entry["rib_cur_bl"] = sp.x
+			entry["rib_cur_br"] = sp.y
+			entry["rib_unfurl"] = maxf(float(entry.get("rib_unfurl", 0.0)), 0.18)
+			entry["rib_alpha"] = maxf(float(entry.get("rib_alpha", 0.0)), 0.35)
+			entry["rib_mesh_built"] = true
+			conn.mesh = _build_3d_ribbon_mesh(tl, tr, -rad * 0.12, sp.x, sp.y, PANEL_TOP_Y + 0.002)
+			var rmat := entry.get("ribbon_mat", null) as ShaderMaterial
+			if rmat != null:
+				rmat.set_shader_parameter("ribbon_alpha", float(entry["rib_alpha"]))
+				rmat.set_shader_parameter("unfurl", float(entry["rib_unfurl"]))
+			conn.visible = true
+
+
+static func _build_3d_ribbon_mesh(
+	top_l: float,
+	top_r: float,
+	top_y: float,
+	bot_l: float,
+	bot_r: float,
+	bot_y: float
+) -> ArrayMesh:
+	## Builds a sleek 16-segment curved 3D cubic Bezier ribbon connecting the sphere's width
+	## gracefully downward (with subtle 3D Z curvature) into the top edge of its tab column.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var dy := top_y - bot_y
+	var p0_l := Vector3(top_l, top_y, -0.008)
+	var p3_l := Vector3(bot_l, bot_y, -0.001)
+	var p1_l := Vector3(top_l, top_y - dy * 0.58, -0.014)
+	var p2_l := Vector3(bot_l, bot_y + dy * 0.44, -0.008)
+
+	var p0_r := Vector3(top_r, top_y, -0.008)
+	var p3_r := Vector3(bot_r, bot_y, -0.001)
+	var p1_r := Vector3(top_r, top_y - dy * 0.58, -0.014)
+	var p2_r := Vector3(bot_r, bot_y + dy * 0.44, -0.008)
+
+	var steps := 16
+	var prev_l := p0_l
+	var prev_r := p0_r
+	var prev_v := 0.0
+	for i in range(1, steps + 1):
+		var t := float(i) / float(steps)
+		var it := 1.0 - t
+		var cur_l := (
+			p0_l * (it * it * it)
+			+ p1_l * (3.0 * it * it * t)
+			+ p2_l * (3.0 * it * t * t)
+			+ p3_l * (t * t * t)
+		)
+		var cur_r := (
+			p0_r * (it * it * it)
+			+ p1_r * (3.0 * it * it * t)
+			+ p2_r * (3.0 * it * t * t)
+			+ p3_r * (t * t * t)
+		)
+		st.set_uv(Vector2(0.0, prev_v)); st.add_vertex(prev_l)
+		st.set_uv(Vector2(1.0, prev_v)); st.add_vertex(prev_r)
+		st.set_uv(Vector2(1.0, t)); st.add_vertex(cur_r)
+
+		st.set_uv(Vector2(0.0, prev_v)); st.add_vertex(prev_l)
+		st.set_uv(Vector2(1.0, t)); st.add_vertex(cur_r)
+		st.set_uv(Vector2(0.0, t)); st.add_vertex(cur_l)
+
+		prev_l = cur_l
+		prev_r = cur_r
+		prev_v = t
+
+	return st.commit()
 
 
 func world_point_to_viewport_pos(world_pt: Vector3) -> Vector2:

@@ -48,6 +48,8 @@ var _desktop_top_bar: HBoxContainer
 var _desktop_profile_backdrop: ColorRect
 var _desktop_hud_lbl: Label
 var _desktop_toggle_btn: Button
+var _desktop_resize_tween: Tween = null
+var _desktop_initial_layout_done: bool = false
 
 # Interactive state
 var _paint_active: bool = false
@@ -371,10 +373,35 @@ func _build_desktop_overlay() -> void:
 
 	_desktop_toggle_btn = Button.new()
 	_desktop_toggle_btn.text = "Hide Panel [Tab]"
+	var tb_n := StyleBoxFlat.new()
+	tb_n.bg_color = Color(0.04, 0.08, 0.16, 0.90)
+	tb_n.border_color = Color(0.32, 0.78, 1.0, 0.85)
+	tb_n.border_width_top = 1; tb_n.border_width_left = 1
+	tb_n.border_width_right = 1; tb_n.border_width_bottom = 3
+	tb_n.set_corner_radius_all(8)
+	tb_n.content_margin_left = 10; tb_n.content_margin_right = 10
+	tb_n.content_margin_top = 4; tb_n.content_margin_bottom = 5
+	tb_n.shadow_color = Color(0.0, 0.03, 0.10, 0.55)
+	tb_n.shadow_size = 8
+	tb_n.shadow_offset = Vector2(0.0, 3.0)
+	var tb_h := tb_n.duplicate()
+	tb_h.bg_color = Color(0.10, 0.22, 0.38, 0.96)
+	tb_h.border_color = Color(0.42, 0.94, 1.0, 1.0)
+	tb_h.shadow_color = Color(0.32, 0.86, 1.0, 0.35)
+	tb_h.shadow_offset = Vector2.ZERO
+	_desktop_toggle_btn.add_theme_stylebox_override("normal", tb_n)
+	_desktop_toggle_btn.add_theme_stylebox_override("hover", tb_h)
+	_desktop_toggle_btn.add_theme_stylebox_override("pressed", tb_h)
+	_desktop_toggle_btn.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
 	_desktop_toggle_btn.pressed.connect(func():
 		if _profile_gate_open:
 			return
 		planner_ui.visible = not planner_ui.visible
+		if planner_ui.visible:
+			planner_ui.modulate.a = 0.0
+			var ft := create_tween()
+			ft.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			ft.tween_property(planner_ui, "modulate:a", 1.0, 0.15)
 		_desktop_toggle_btn.text = (I18n.t("desktop.hide_panel") if planner_ui.visible else I18n.t("desktop.show_panel"))
 	)
 	_desktop_top_bar.add_child(_desktop_toggle_btn)
@@ -653,15 +680,42 @@ func _on_ui_preferred_size_changed(size_px: Vector2i) -> void:
 		var clamped_h := minf(float(size_px.y), max_h)
 		var x0 := clampf(planner_ui.offset_left, 8.0, maxf(8.0, vp.x - clamped_w - 8.0))
 		var y0 := clampf(planner_ui.offset_top, 8.0, maxf(8.0, vp.y - clamped_h - 8.0))
-		planner_ui.offset_left = x0
-		planner_ui.offset_top = y0
-		planner_ui.offset_right = x0 + clamped_w
-		planner_ui.offset_bottom = y0 + clamped_h
+		var target_r := x0 + clamped_w
+		var target_b := y0 + clamped_h
+
+		if _desktop_resize_tween != null and _desktop_resize_tween.is_valid():
+			_desktop_resize_tween.kill()
+
+		if not _desktop_initial_layout_done or not planner_ui.visible or not startup_finished:
+			_desktop_initial_layout_done = true
+			planner_ui.offset_left = x0
+			planner_ui.offset_top = y0
+			planner_ui.offset_right = target_r
+			planner_ui.offset_bottom = target_b
+			if planner_ui._ribbon_overlay != null:
+				planner_ui._ribbon_overlay.wake_animation()
+			return
+
+		# Swift, fluid animated window resize on Desktop while keeping ribbons synced every frame
+		_desktop_resize_tween = create_tween()
+		_desktop_resize_tween.set_parallel(true)
+		_desktop_resize_tween.set_trans(Tween.TRANS_QUART)
+		_desktop_resize_tween.set_ease(Tween.EASE_OUT)
+		_desktop_resize_tween.tween_property(planner_ui, "offset_left", x0, 0.18)
+		_desktop_resize_tween.tween_property(planner_ui, "offset_top", y0, 0.18)
+		_desktop_resize_tween.tween_property(planner_ui, "offset_right", target_r, 0.18)
+		_desktop_resize_tween.tween_property(planner_ui, "offset_bottom", target_b, 0.18)
+		_desktop_resize_tween.tween_method(func(_t: float):
+			if planner_ui != null and planner_ui._ribbon_overlay != null:
+				planner_ui._ribbon_overlay.wake_animation()
+		, 0.0, 1.0, 0.18)
 
 
 func _on_desktop_ui_dragged(delta: Vector2) -> void:
 	if planner_ui == null or xr_rig.xr_active:
 		return
+	if _desktop_resize_tween != null and _desktop_resize_tween.is_valid():
+		_desktop_resize_tween.kill()
 	var vp := get_viewport().get_visible_rect().size
 	var w := planner_ui.offset_right - planner_ui.offset_left
 	var h := planner_ui.offset_bottom - planner_ui.offset_top
@@ -751,6 +805,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		var ke := event as InputEventKey
 		if ke.keycode == KEY_TAB and not xr_rig.xr_active:
 			planner_ui.visible = not planner_ui.visible
+			if planner_ui.visible:
+				planner_ui.modulate.a = 0.0
+				var ft := create_tween()
+				ft.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+				ft.tween_property(planner_ui, "modulate:a", 1.0, 0.15)
 			if _desktop_toggle_btn != null:
 				_desktop_toggle_btn.text = (I18n.t("desktop.hide_panel") if planner_ui.visible else I18n.t("desktop.show_panel"))
 		elif ke.keycode == KEY_P:

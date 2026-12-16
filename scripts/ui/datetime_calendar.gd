@@ -42,18 +42,26 @@ func _ready() -> void:
 
 func _build_styles() -> void:
 	_st_day_norm = StyleBoxFlat.new()
-	_st_day_norm.bg_color = Color(0.08, 0.13, 0.22, 0.92)
-	_st_day_norm.border_color = Color(0.22, 0.38, 0.58, 0.70)
-	_st_day_norm.set_border_width_all(1)
-	_st_day_norm.set_corner_radius_all(4)
+	_st_day_norm.bg_color = Color(0.068, 0.118, 0.21, 0.92)
+	_st_day_norm.border_color = Color(0.24, 0.42, 0.64, 0.72)
+	_st_day_norm.border_width_top = 1
+	_st_day_norm.border_width_left = 1
+	_st_day_norm.border_width_right = 1
+	_st_day_norm.border_width_bottom = 2
+	_st_day_norm.set_corner_radius_all(6)
 	_st_day_norm.set_content_margin_all(2)
 
 	_st_day_sel = StyleBoxFlat.new()
-	_st_day_sel.bg_color = Color(0.16, 0.50, 0.78, 1.0)
-	_st_day_sel.border_color = Color(0.50, 0.96, 1.0, 1.0)
-	_st_day_sel.set_border_width_all(2)
-	_st_day_sel.set_corner_radius_all(4)
+	_st_day_sel.bg_color = Color(0.16, 0.48, 0.78, 1.0)
+	_st_day_sel.border_color = Color(0.52, 0.96, 1.0, 1.0)
+	_st_day_sel.border_width_top = 2
+	_st_day_sel.border_width_left = 1
+	_st_day_sel.border_width_right = 1
+	_st_day_sel.border_width_bottom = 3
+	_st_day_sel.set_corner_radius_all(6)
 	_st_day_sel.set_content_margin_all(2)
+	_st_day_sel.shadow_color = Color(0.32, 0.88, 1.0, 0.42)
+	_st_day_sel.shadow_size = 7
 
 
 func _build_ui() -> void:
@@ -114,9 +122,11 @@ func _build_ui() -> void:
 		_day_buttons.append(b)
 	add_child(_day_grid)
 
-	# Direct arbitrary Year + UTC Hour:Min SpinBoxes
-	var t_row := HBoxContainer.new()
-	t_row.add_theme_constant_override("separation", 5)
+	# Direct arbitrary Year + UTC Hour:Min SpinBoxes (wraps smoothly at enlarged font scales)
+	var t_row := HFlowContainer.new()
+	t_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_row.add_theme_constant_override("h_separation", 6)
+	t_row.add_theme_constant_override("v_separation", 4)
 
 	var y_lbl := Label.new(); y_lbl.text = "Yr:"; y_lbl.add_theme_font_size_override("font_size", 12)
 	year_sb = SpinBox.new()

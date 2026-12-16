@@ -98,17 +98,21 @@ void fragment() {
 	vec3 half_vec = normalize(s_dir + view_local);
 	float spec_ocean = pow(max(dot(n_base, half_vec), 0.0), 240.0) * water_mask * day_factor;
 
-	// Sunlit surface color with realistic mountain grazing shade & subtle cloud shadow
+	// Sunlit surface color with realistic mountain grazing shade & delicate dense-cloud shadow only
 	float cloud_shadow = 1.0;
 	if (show_clouds > 0.5 && has_clouds_tex > 0.5) {
-		float c_a = texture(clouds_tex, UV + vec2(0.0018, 0.0012)).a;
-		cloud_shadow = 1.0 - c_a * 0.34;
+		vec4 cs = texture(clouds_tex, UV + vec2(0.0018, 0.0012));
+		float c_d = smoothstep(0.38, 0.95, cs.a * max(cs.r, max(cs.g, cs.b)));
+		cloud_shadow = 1.0 - c_d * 0.12;
 	}
 
 	float sun_diff = max(ndotl_bump, 0.0);
+	// Boost natural terrestrial & marine saturation so land colors and rich oceans dominate crisply
+	float day_luma = dot(day_col, vec3(0.2126, 0.7152, 0.0722));
+	vec3 vivid_day = max(mix(vec3(day_luma), day_col, mix(1.28, 1.14, water_mask)), vec3(0.0));
 	// Pure MODIS satellite ocean has very dark deep-marine tone; give sunlit ocean a natural orbital sapphire scatter (zero bathymetry)
-	vec3 sat_day_col = day_col + vec3(0.012, 0.044, 0.105) * water_mask;
-	vec3 lit_day = sat_day_col * (0.18 + 1.08 * pow(sun_diff, 0.82)) * cloud_shadow;
+	vec3 sat_day_col = vivid_day + vec3(0.010, 0.046, 0.115) * water_mask;
+	vec3 lit_day = sat_day_col * (0.16 + 1.12 * pow(sun_diff, 0.84)) * cloud_shadow;
 	// Warm golden-amber sunset scattering right along the terminator
 	lit_day += vec3(0.45, 0.18, 0.05) * twilight_band * (0.45 + 0.55 * land_mask);
 	// Compact solar ocean specular reflection

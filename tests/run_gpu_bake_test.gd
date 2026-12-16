@@ -669,19 +669,23 @@ func _ready() -> void:
 	eg.set_layer_options({ "light_pollution": false })
 
 	var haze_disabled: bool = (eg._atmo_mesh_mi != null and not eg._atmo_mesh_mi.visible)
+	var hover_front_ok: bool = (eg._hover_label != null and eg._hover_label.render_priority > eg._earth_mat.render_priority and eg._hover_label.outline_render_priority > eg._earth_mat.render_priority)
+	var graticule_cull_ok: bool = (eg._graticule_mi != null and eg._graticule_mi.material_override is ShaderMaterial)
 	var globe_checks_ok := (
 		haze_disabled
+		and hover_front_ok
+		and graticule_cull_ok
 		and eg._moon_root.visible
 		and eg._info_card_root.visible
 		and eg._remote_pins_root.get_child_count() >= 8
 		and eg._site_pins_root.get_child_count() >= 20
 	)
 	if not globe_checks_ok:
-		printerr("  [FAIL] Haze-free Satellite Earth & Moon checks failed! haze_off=", haze_disabled, " moon=", eg._moon_root.visible, " card=", eg._info_card_root.visible)
+		printerr("  [FAIL] Haze-free Satellite Earth & Moon checks failed! haze_off=", haze_disabled, " hover_front=", hover_front_ok, " grat_cull=", graticule_cull_ok, " moon=", eg._moon_root.visible, " card=", eg._info_card_root.visible)
 		failed += 1
 	else:
-		print("  [PASS] Haze-free 4K Satellite Earth & Moon Globe verified (haze OFF, %d observatory pins, %d remote beacons)" % [
-			eg._site_pins_root.get_child_count(), eg._remote_pins_root.get_child_count()
+		print("  [PASS] Haze-free 4K Satellite Earth & Moon Globe verified (haze OFF, hover front priority=%d, front-only graticule shader, %d observatory pins, %d remote beacons)" % [
+			eg._hover_label.render_priority, eg._site_pins_root.get_child_count(), eg._remote_pins_root.get_child_count()
 		])
 
 	# 13D. Close Earth Globe -> Expands smoothly into Observation Site Ground beneath feet + Ground Transparency Slider!
@@ -794,6 +798,40 @@ func _ready() -> void:
 		print("  [PASS] Settings Menu verified: live EN<->FI switching ('%s'/'%s'), themes (Brass & Red Night Vision), optional module toggle & 3rd-party connection test!" % [
 			fi_title, fi_orb
 		])
+
+	# 15b. Enlarged Font Scale (135%) responsive width & zero horizontal overflow check on Horizon & VR + Settings!
+	planner_ui.set_component_active("loupe", false)
+	planner_ui.set_component_active("horizon", true)
+	planner_ui.set_component_active("settings", true)
+	planner_ui.settings_patch_requested.emit({
+		"language": "en",
+		"appearance": { "color_scheme": "deep_space", "font_family": "default", "font_scale": 1.0 },
+		"modules": { "astap": true },
+	})
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var sz_font_100 := planner_ui.compute_preferred_size_px()
+	planner_ui.settings_patch_requested.emit({
+		"appearance": { "font_scale": 1.35 },
+	})
+	# Wait for swift desktop resize tween (~0.18s) to settle so screenshot captures full expanded layout
+	for _fr in range(18):
+		await get_tree().process_frame
+	var sz_font_135 := planner_ui.compute_preferred_size_px()
+	var hor_overflow: float = planner_ui._horizon_vb.size.x - planner_ui._horizon_scroll.size.x
+	var set_overflow: float = planner_ui.settings_panel._vb.size.x - planner_ui.settings_panel.size.x
+	var shot_large_font := get_viewport().get_texture().get_image()
+	shot_large_font.save_png(ProjectSettings.globalize_path("user://skyframes_large_font_horizon_settings_preview.png"))
+	if sz_font_135.x <= sz_font_100.x + 120 or hor_overflow > 2.0 or set_overflow > 2.0:
+		printerr("  [FAIL] Enlarged 135%% font tab width/overflow check failed! sz100=%s sz135=%s hor_ov=%.1f set_ov=%.1f" % [str(sz_font_100), str(sz_font_135), hor_overflow, set_overflow])
+		failed += 1
+	else:
+		print("  [PASS] Enlarged 135%% font Horizon & Settings layout verified (width %d -> %dpx, overflow hor=%.1fpx, set=%.1fpx)" % [
+			sz_font_100.x, sz_font_135.x, hor_overflow, set_overflow
+		])
+	planner_ui.set_component_active("horizon", false)
+	planner_ui.settings_patch_requested.emit({ "appearance": { "font_scale": 1.0 } })
+	await get_tree().process_frame
 
 	# 16. Live Multi-User Isolation E2E: Per-User Settings, Separate 3rd-Party Auths & Private HEALPix Sky Maps!
 	# Configure Alice with Finnish + Beholder Brass + private Astrometry/NINA/Google Drive credentials

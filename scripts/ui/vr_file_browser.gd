@@ -49,6 +49,7 @@ func open_browser(title: String, extensions: PackedStringArray, start_dir: Strin
 	var init_dir := _resolve_start_dir(start_dir)
 	_navigate_to(init_dir)
 	visible = true
+	_play_pop_in()
 
 
 func open_save_browser(title: String, default_filename: String, extensions: PackedStringArray, start_dir: String = "") -> void:
@@ -68,6 +69,19 @@ func open_save_browser(title: String, default_filename: String, extensions: Pack
 	var init_dir := _resolve_start_dir(start_dir)
 	_navigate_to(init_dir)
 	visible = true
+	_play_pop_in()
+
+
+func _play_pop_in() -> void:
+	if not is_inside_tree():
+		return
+	pivot_offset = Vector2(size.x * 0.5, 0.0)
+	modulate.a = 0.0
+	scale = Vector2(0.96, 0.95)
+	var tw := create_tween()
+	tw.set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(self, "modulate:a", 1.0, 0.15)
+	tw.tween_property(self, "scale", Vector2.ONE, 0.17)
 
 
 func _resolve_start_dir(start_dir: String) -> String:
@@ -85,11 +99,17 @@ func _resolve_start_dir(start_dir: String) -> String:
 
 func _apply_style() -> void:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.03, 0.055, 0.10, 0.98)
-	sb.border_color = Color(0.30, 0.84, 1.0, 1.0)
-	sb.set_border_width_all(3)
-	sb.set_corner_radius_all(10)
-	sb.set_content_margin_all(12)
+	sb.bg_color = Color(0.024, 0.050, 0.098, 0.97)
+	sb.border_color = Color(0.34, 0.86, 1.0, 0.96)
+	sb.border_width_top = 2
+	sb.border_width_left = 2
+	sb.border_width_right = 2
+	sb.border_width_bottom = 5
+	sb.set_corner_radius_all(14)
+	sb.set_content_margin_all(14)
+	sb.shadow_color = Color(0.0, 0.04, 0.14, 0.78)
+	sb.shadow_size = 20
+	sb.shadow_offset = Vector2(0.0, 8.0)
 	add_theme_stylebox_override("panel", sb)
 
 

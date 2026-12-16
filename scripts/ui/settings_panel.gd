@@ -17,6 +17,8 @@ const FONT_IDS := ["default", "serif", "monospace"]
 var _suppress: bool = false
 var _vb: VBoxContainer
 var _section_labels: Array[Label] = []
+var _body_labels: Array[Label] = []
+var _row_labels: Array[Array] = [] # [Label, base_min_w]
 var _i18n_pairs: Array[Array] = [] # [Control, key]
 
 # Active User Profile
@@ -105,16 +107,28 @@ func _build_profile_section() -> void:
 
 	_profile_card_panel = PanelContainer.new()
 	var pcsb := StyleBoxFlat.new()
-	pcsb.bg_color = Color(0.05, 0.10, 0.19, 0.90)
-	pcsb.border_color = Color(0.36, 0.78, 1.0, 0.80)
-	pcsb.set_border_width_all(1)
-	pcsb.set_corner_radius_all(8)
-	pcsb.set_content_margin_all(8)
+	pcsb.bg_color = Color(0.042, 0.088, 0.175, 0.92)
+	pcsb.border_color = Color(0.36, 0.78, 1.0, 0.84)
+	pcsb.border_width_top = 2
+	pcsb.border_width_left = 1
+	pcsb.border_width_right = 1
+	pcsb.border_width_bottom = 4
+	pcsb.set_corner_radius_all(10)
+	pcsb.set_content_margin_all(10)
+	pcsb.shadow_color = Color(0.0, 0.03, 0.10, 0.48)
+	pcsb.shadow_size = 8
+	pcsb.shadow_offset = Vector2(0.0, 3.0)
 	_profile_card_panel.add_theme_stylebox_override("panel", pcsb)
 
+	var card_vb := VBoxContainer.new()
+	card_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card_vb.add_theme_constant_override("separation", 8)
+	_profile_card_panel.add_child(card_vb)
+
 	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", 10)
-	_profile_card_panel.add_child(row)
+	card_vb.add_child(row)
 
 	_profile_avatar_rect = TextureRect.new()
 	_profile_avatar_rect.custom_minimum_size = Vector2(52, 52)
@@ -129,6 +143,7 @@ func _build_profile_section() -> void:
 
 	_profile_name_lbl = Label.new()
 	_profile_name_lbl.text = "Observer"
+	_profile_name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_profile_name_lbl.add_theme_font_size_override("font_size", 15)
 	_profile_name_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.50))
 	mid.add_child(_profile_name_lbl)
@@ -142,10 +157,12 @@ func _build_profile_section() -> void:
 	row.add_child(mid)
 
 	_switch_user_btn = Button.new()
+	_switch_user_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_switch_user_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_switch_user_btn.custom_minimum_size = Vector2(0, 32)
 	_switch_user_btn.pressed.connect(func(): switch_user_requested.emit())
 	_i18n_pairs.append([_switch_user_btn, "settings.switch_user"])
-	row.add_child(_switch_user_btn)
+	card_vb.add_child(_switch_user_btn)
 
 	_vb.add_child(_profile_card_panel)
 
@@ -161,6 +178,8 @@ func _add_section(key: String) -> Label:
 	if _vb.get_child_count() > 0:
 		_vb.add_child(HSeparator.new())
 	var l := Label.new()
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.add_theme_font_size_override("font_size", 13)
 	l.add_theme_color_override("font_color", Color(0.95, 0.78, 0.36))
 	_vb.add_child(l)
@@ -172,8 +191,11 @@ func _add_section(key: String) -> Label:
 func _mk_lbl(key: String, min_w: int = 0) -> Label:
 	var l := Label.new()
 	l.add_theme_font_size_override("font_size", 12)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	if min_w > 0:
 		l.custom_minimum_size = Vector2(min_w, 0)
+		_row_labels.append([l, min_w])
+	_body_labels.append(l)
 	_i18n_pairs.append([l, key])
 	return l
 
@@ -181,6 +203,8 @@ func _mk_lbl(key: String, min_w: int = 0) -> Label:
 func _mk_cb(key: String, pressed: bool, cb: Callable) -> CheckBox:
 	var c := CheckBox.new()
 	c.button_pressed = pressed
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	c.toggled.connect(func(_v: bool):
 		if not _suppress:
 			cb.call()
@@ -189,13 +213,21 @@ func _mk_cb(key: String, pressed: bool, cb: Callable) -> CheckBox:
 	return c
 
 
+static func _setup_opt(opt: OptionButton) -> void:
+	opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt.fit_to_longest_item = false
+	opt.clip_text = true
+	opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opt.custom_minimum_size = Vector2(120, 0)
+
+
 func _build_language_section() -> void:
 	_add_section("settings.sec_language")
 
 	var row := HBoxContainer.new()
-	row.add_child(_mk_lbl("settings.language", 142))
+	row.add_child(_mk_lbl("settings.language", 138))
 	_lang_opt = OptionButton.new()
-	_lang_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_setup_opt(_lang_opt)
 	_rebuild_language_options()
 	_lang_opt.item_selected.connect(func(idx: int):
 		if not _suppress and idx >= 0 and idx < _lang_codes.size():
@@ -228,9 +260,9 @@ func _build_appearance_section() -> void:
 	_add_section("settings.sec_appearance")
 
 	var s_row := HBoxContainer.new()
-	s_row.add_child(_mk_lbl("settings.color_scheme", 142))
+	s_row.add_child(_mk_lbl("settings.color_scheme", 138))
 	_scheme_opt = OptionButton.new()
-	_scheme_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_setup_opt(_scheme_opt)
 	for _sid in SCHEME_IDS:
 		_scheme_opt.add_item("")
 	_scheme_opt.item_selected.connect(func(i: int):
@@ -241,9 +273,9 @@ func _build_appearance_section() -> void:
 	_vb.add_child(s_row)
 
 	var f_row := HBoxContainer.new()
-	f_row.add_child(_mk_lbl("settings.font_family", 142))
+	f_row.add_child(_mk_lbl("settings.font_family", 138))
 	_font_opt = OptionButton.new()
-	_font_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_setup_opt(_font_opt)
 	for _fid in FONT_IDS:
 		_font_opt.add_item("")
 	_font_opt.item_selected.connect(func(i: int):
@@ -256,11 +288,15 @@ func _build_appearance_section() -> void:
 	var fs_row := HBoxContainer.new()
 	_font_scale_lbl = Label.new()
 	_font_scale_lbl.add_theme_font_size_override("font_size", 12)
-	_font_scale_lbl.custom_minimum_size = Vector2(142, 0)
+	_font_scale_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_font_scale_lbl.custom_minimum_size = Vector2(138, 0)
+	_row_labels.append([_font_scale_lbl, 138])
+	_body_labels.append(_font_scale_lbl)
 	fs_row.add_child(_font_scale_lbl)
 	_font_scale_sl = HSlider.new()
 	_font_scale_sl.min_value = 0.85; _font_scale_sl.max_value = 1.35; _font_scale_sl.step = 0.05; _font_scale_sl.value = 1.0
 	_font_scale_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_font_scale_sl.custom_minimum_size = Vector2(100, 0)
 	_font_scale_sl.value_changed.connect(func(v: float):
 		_font_scale_lbl.text = I18n.tf("settings.font_scale", [int(round(v * 100.0))])
 		if not _suppress:
@@ -272,11 +308,15 @@ func _build_appearance_section() -> void:
 	var op_row := HBoxContainer.new()
 	_ui_op_lbl = Label.new()
 	_ui_op_lbl.add_theme_font_size_override("font_size", 12)
-	_ui_op_lbl.custom_minimum_size = Vector2(142, 0)
+	_ui_op_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ui_op_lbl.custom_minimum_size = Vector2(138, 0)
+	_row_labels.append([_ui_op_lbl, 138])
+	_body_labels.append(_ui_op_lbl)
 	op_row.add_child(_ui_op_lbl)
 	_ui_op_sl = HSlider.new()
 	_ui_op_sl.min_value = 0.60; _ui_op_sl.max_value = 1.00; _ui_op_sl.step = 0.02; _ui_op_sl.value = 0.92
 	_ui_op_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ui_op_sl.custom_minimum_size = Vector2(100, 0)
 	_ui_op_sl.value_changed.connect(func(v: float):
 		_ui_op_lbl.text = I18n.tf("settings.ui_opacity", [int(round(v * 100.0))])
 		if not _suppress:
@@ -295,6 +335,9 @@ func _build_modules_section() -> void:
 	_add_section("settings.sec_modules")
 	var grid := GridContainer.new()
 	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 5)
 	var specs := [
 		["catalog", "settings.mod_catalog"],
 		["layers", "settings.mod_layers"],
@@ -327,10 +370,13 @@ func _build_audio_section() -> void:
 	_vb.add_child(row1)
 
 	var row2 := HBoxContainer.new()
+	row2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_amb_cb = _mk_cb("settings.ambient_hum", false, _emit_audio)
 	_amb_cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row2.add_child(_amb_cb)
 	_test_snd_btn = Button.new()
+	_test_snd_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_test_snd_btn.custom_minimum_size = Vector2(92, 0)
 	_test_snd_btn.pressed.connect(func(): audio_test_requested.emit())
 	_i18n_pairs.append([_test_snd_btn, "settings.test_sound"])
 	row2.add_child(_test_snd_btn)
@@ -339,11 +385,15 @@ func _build_audio_section() -> void:
 	var vol_row := HBoxContainer.new()
 	_vol_lbl = Label.new()
 	_vol_lbl.add_theme_font_size_override("font_size", 12)
-	_vol_lbl.custom_minimum_size = Vector2(142, 0)
+	_vol_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_vol_lbl.custom_minimum_size = Vector2(138, 0)
+	_row_labels.append([_vol_lbl, 138])
+	_body_labels.append(_vol_lbl)
 	vol_row.add_child(_vol_lbl)
 	_vol_sl = HSlider.new()
 	_vol_sl.min_value = 0.0; _vol_sl.max_value = 1.0; _vol_sl.step = 0.05; _vol_sl.value = 0.70
 	_vol_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vol_sl.custom_minimum_size = Vector2(100, 0)
 	_vol_sl.value_changed.connect(func(v: float):
 		_vol_lbl.text = I18n.tf("settings.master_vol", [int(round(v * 100.0))])
 		if not _suppress:
@@ -357,9 +407,9 @@ func _build_objects_section() -> void:
 	_add_section("settings.sec_objects")
 
 	var v_row := HBoxContainer.new()
-	v_row.add_child(_mk_lbl("horizon.view_mode", 110))
+	v_row.add_child(_mk_lbl("horizon.view_mode", 112))
 	_view_opt = OptionButton.new()
-	_view_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_setup_opt(_view_opt)
 	_view_opt.add_item("")
 	_view_opt.add_item("")
 	_view_opt.item_selected.connect(func(_i: int): _emit_display())
@@ -369,11 +419,15 @@ func _build_objects_section() -> void:
 	var mag_row := HBoxContainer.new()
 	_star_mag_lbl = Label.new()
 	_star_mag_lbl.add_theme_font_size_override("font_size", 12)
-	_star_mag_lbl.custom_minimum_size = Vector2(142, 0)
+	_star_mag_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_star_mag_lbl.custom_minimum_size = Vector2(138, 0)
+	_row_labels.append([_star_mag_lbl, 138])
+	_body_labels.append(_star_mag_lbl)
 	mag_row.add_child(_star_mag_lbl)
 	_star_mag_sl = HSlider.new()
 	_star_mag_sl.min_value = 3.0; _star_mag_sl.max_value = 7.0; _star_mag_sl.step = 0.25; _star_mag_sl.value = 7.0
 	_star_mag_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_star_mag_sl.custom_minimum_size = Vector2(100, 0)
 	_star_mag_sl.value_changed.connect(func(v: float):
 		_star_mag_lbl.text = "%s %.2f" % [I18n.t("horizon.star_mag"), v]
 		if not _suppress:
@@ -384,6 +438,9 @@ func _build_objects_section() -> void:
 
 	var grid := GridContainer.new()
 	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 5)
 	_show_con_cb = _mk_cb("horizon.show_con", true, _emit_display)
 	_show_grid_cb = _mk_cb("horizon.show_grid", true, _emit_display)
 	_show_dso_cb = _mk_cb("horizon.show_dso", true, _emit_display)
@@ -488,8 +545,10 @@ func _build_integrations_section() -> void:
 	_vb.add_child(gd_row)
 
 	var act_row := HBoxContainer.new()
+	act_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_conn_test_btn = Button.new()
 	_conn_test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_conn_test_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_conn_test_btn.pressed.connect(func():
 		_emit_integrations()
 		connections_test_requested.emit()
@@ -498,6 +557,8 @@ func _build_integrations_section() -> void:
 	act_row.add_child(_conn_test_btn)
 
 	_reset_btn = Button.new()
+	_reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_reset_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_reset_btn.pressed.connect(func(): reset_defaults_requested.emit())
 	_i18n_pairs.append([_reset_btn, "settings.reset_defaults"])
 	act_row.add_child(_reset_btn)
@@ -645,6 +706,31 @@ func apply_palette(palette: Dictionary) -> void:
 			pcsb.border_color = acc_col
 	if _profile_name_lbl != null:
 		_profile_name_lbl.add_theme_color_override("font_color", sec_col)
+
+
+func apply_font_scale(font_scale: float) -> void:
+	var fs_sec := int(round(13.0 * font_scale))
+	var fs_body := int(round(12.0 * font_scale))
+	var fs_meta := int(round(11.0 * font_scale))
+	for l in _section_labels:
+		if is_instance_valid(l):
+			l.add_theme_font_size_override("font_size", fs_sec)
+	for bl in _body_labels:
+		if is_instance_valid(bl):
+			bl.add_theme_font_size_override("font_size", fs_body)
+	for pair in _row_labels:
+		var rl := pair[0] as Label
+		var bw := float(pair[1])
+		if is_instance_valid(rl):
+			rl.custom_minimum_size = Vector2(clampf(bw * lerpf(1.0, font_scale, 0.65), bw * 0.9, 185.0), 0.0)
+	if _profile_name_lbl != null:
+		_profile_name_lbl.add_theme_font_size_override("font_size", int(round(15.0 * font_scale)))
+	if _profile_meta_lbl != null:
+		_profile_meta_lbl.add_theme_font_size_override("font_size", fs_meta)
+	if _lang_note_lbl != null:
+		_lang_note_lbl.add_theme_font_size_override("font_size", fs_meta)
+	if _conn_status_lbl != null:
+		_conn_status_lbl.add_theme_font_size_override("font_size", fs_meta)
 
 
 func set_connection_status(msg: String) -> void:
