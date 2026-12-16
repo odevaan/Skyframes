@@ -268,7 +268,10 @@ func _apply_theme() -> void:
 	panel_sb.border_width_right = 2
 	panel_sb.border_width_bottom = 6
 	panel_sb.set_corner_radius_all(16)
-	panel_sb.set_content_margin_all(18)
+	panel_sb.content_margin_left = 18
+	panel_sb.content_margin_right = 18
+	panel_sb.content_margin_top = 14
+	panel_sb.content_margin_bottom = 14
 	panel_sb.shadow_color = Color(0.0, 0.03, 0.12, 0.78)
 	panel_sb.shadow_size = 24
 	panel_sb.shadow_offset = Vector2(0.0, 10.0)
@@ -429,7 +432,7 @@ func _build_ui() -> void:
 	var right_vb := VBoxContainer.new()
 	right_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_vb.size_flags_stretch_ratio = 0.92
-	right_vb.add_theme_constant_override("separation", 8)
+	right_vb.add_theme_constant_override("separation", 6)
 
 	_form_hdr = Label.new()
 	_form_hdr.add_theme_font_size_override("font_size", 13)
@@ -439,7 +442,7 @@ func _build_ui() -> void:
 	var av_center := HBoxContainer.new()
 	av_center.alignment = BoxContainer.ALIGNMENT_CENTER
 	_avatar_preview = TextureRect.new()
-	_avatar_preview.custom_minimum_size = Vector2(116, 116)
+	_avatar_preview.custom_minimum_size = Vector2(100, 100)
 	_avatar_preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_avatar_preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	av_center.add_child(_avatar_preview)

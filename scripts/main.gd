@@ -267,13 +267,11 @@ func _run_staged_startup() -> void:
 	if rem_sec > 0.05:
 		await get_tree().create_timer(rem_sec).timeout
 
-	# Unveil the Startup User Profile Picker (in VR or Desktop) as the load card dissolves!
+	# Unveil the Startup User Profile Picker (in VR or Desktop) and smoothly dock
+	# the 3D Beholder load card + floating SkyFrames logo directly above it!
 	_open_profile_picker(false)
 	if xr_rig.xr_active:
 		call_deferred("_deferred_vr_cockpit_setup")
-
-	if is_instance_valid(loading_card):
-		loading_card.fade_out_and_free(0.55)
 
 	startup_finished = true
 	startup_completed.emit()
@@ -420,20 +418,51 @@ func _build_desktop_overlay() -> void:
 		_layout_desktop_profile_screen()
 
 
+func _has_active_startup_header() -> bool:
+	return is_instance_valid(loading_card) and not loading_card._fading_out
+
+
 func _layout_desktop_profile_screen() -> void:
 	if profile_screen == null or xr_rig.xr_active:
 		return
 	var vp := get_viewport().get_visible_rect().size
 	var w := clampf(vp.x - 64.0, 620.0, 960.0)
-	var h := clampf(vp.y - 64.0, 480.0, 650.0)
-	profile_screen.anchor_left = 0.5
-	profile_screen.anchor_right = 0.5
-	profile_screen.anchor_top = 0.5
-	profile_screen.anchor_bottom = 0.5
-	profile_screen.offset_left = -w * 0.5
-	profile_screen.offset_right = w * 0.5
-	profile_screen.offset_top = -h * 0.5
-	profile_screen.offset_bottom = h * 0.5
+	if _profile_gate_open and _has_active_startup_header():
+		# Leave crisp 3D space above Account Selection for the docked Beholder load card + floating SkyFrames logo
+		var top_pad := clampf(vp.y * 0.018, 10.0, 22.0)
+		var bot_pad := clampf(vp.y * 0.020, 12.0, 26.0)
+		var gap := clampf(vp.y * 0.018, 12.0, 22.0)
+		var profile_h := clampf(vp.y * 0.565, 450.0, 610.0)
+		var banner_h := maxf(160.0, vp.y - top_pad - gap - profile_h - bot_pad)
+		var profile_top := top_pad + banner_h + gap
+		profile_screen.anchor_left = 0.5
+		profile_screen.anchor_right = 0.5
+		profile_screen.anchor_top = 0.0
+		profile_screen.anchor_bottom = 0.0
+		profile_screen.offset_left = -w * 0.5
+		profile_screen.offset_right = w * 0.5
+		profile_screen.offset_top = profile_top
+		profile_screen.offset_bottom = profile_top + profile_h
+		if _desktop_profile_backdrop != null:
+			# Keep backdrop crystal-clear so the 3D Beholder card & floating SkyFrames logo are never dimmed
+			_desktop_profile_backdrop.color = Color(0.0, 0.0, 0.0, 0.0)
+		var header_rect := Rect2((vp.x - w) * 0.5, top_pad, w, banner_h)
+		if loading_card.is_docked():
+			loading_card.update_desktop_header_rect(header_rect)
+		else:
+			loading_card.dock_above_desktop_rect(header_rect, 0.38)
+	else:
+		var h := clampf(vp.y - 64.0, 480.0, 650.0)
+		profile_screen.anchor_left = 0.5
+		profile_screen.anchor_right = 0.5
+		profile_screen.anchor_top = 0.5
+		profile_screen.anchor_bottom = 0.5
+		profile_screen.offset_left = -w * 0.5
+		profile_screen.offset_right = w * 0.5
+		profile_screen.offset_top = -h * 0.5
+		profile_screen.offset_bottom = h * 0.5
+		if _desktop_profile_backdrop != null:
+			_desktop_profile_backdrop.color = Color(0.01, 0.02, 0.05, 0.50)
 
 
 func is_profile_picker_open() -> bool:
@@ -454,10 +483,18 @@ func _open_profile_picker(allow_cancel: bool) -> void:
 	if profile_screen != null:
 		profile_screen.setup(user_profile_manager, allow_cancel)
 		profile_screen.apply_localization()
+	var with_startup_header := (not allow_cancel and _has_active_startup_header())
 	if xr_rig.xr_active and vr_ui_panel != null:
-		vr_ui_panel.set_profile_gate_mode(true, profile_screen)
+		vr_ui_panel.set_profile_gate_mode(true, profile_screen, with_startup_header)
 		vr_ui_panel.visible = true
 		xr_rig.recenter_vr_cockpit()
+		if with_startup_header:
+			loading_card.dock_above_vr_panel(
+				vr_ui_panel,
+				vr_ui_panel.get_profile_gate_header_anchor_y(),
+				vr_ui_panel.panel_size_meters.x,
+				0.42
+			)
 	elif _desktop_canvas != null:
 		_desktop_canvas.visible = true
 		_layout_desktop_profile_screen()
@@ -465,6 +502,10 @@ func _open_profile_picker(allow_cancel: bool) -> void:
 			_desktop_profile_backdrop.visible = true
 		if profile_screen != null:
 			profile_screen.visible = true
+			profile_screen.modulate.a = 0.0
+			var pt := create_tween()
+			pt.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			pt.tween_property(profile_screen, "modulate:a", 1.0, 0.22)
 		if planner_ui != null:
 			planner_ui.visible = false
 		if _desktop_top_bar != null:
@@ -476,6 +517,8 @@ func _close_profile_picker() -> void:
 	if user_profile_manager == null or user_profile_manager.active_user_id == "":
 		return
 	_profile_gate_open = false
+	if is_instance_valid(loading_card):
+		loading_card.fade_out_and_free(0.45)
 	if xr_rig.xr_active and vr_ui_panel != null:
 		vr_ui_panel.set_profile_gate_mode(false)
 		vr_ui_panel.visible = true

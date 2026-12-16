@@ -14,37 +14,52 @@ func _ready() -> void:
 	add_child(main_inst)
 
 	# Verify 3D Beholder VR Loading Card appears immediately on frame 1-2 with Beholder_load_card.png
+	# AND floating 3D SkyFrames_Beholder.png hovering in front of the load card!
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var card_ok: bool = (
 		main_inst.loading_card != null
 		and main_inst.loading_card.visible
 		and main_inst.loading_card._card_mat.albedo_texture != null
+		and main_inst.loading_card._title_logo_mat != null
+		and main_inst.loading_card._title_logo_mat.albedo_texture != null
+		and main_inst.loading_card._title_pivot != null
+		and main_inst.loading_card._title_pivot.position.z > 0.08
+		and main_inst.loading_card._title_shadow_mesh != null
 	)
 	var shot_load := get_viewport().get_texture().get_image()
 	shot_load.save_png(ProjectSettings.globalize_path("user://skyframes_vr_load_card_preview.png"))
 	if not card_ok:
-		printerr("  [FAIL] 3D VR Beholder loading card did not display Beholder_load_card.png during startup!")
+		printerr("  [FAIL] 3D VR Beholder loading card did not display Beholder_load_card.png + floating SkyFrames_Beholder.png during startup!")
 		get_tree().quit(1)
 		return
-	print("  [PASS] 3D VR Beholder loading card displayed Beholder_load_card.png immediately during load!")
+	print("  [PASS] 3D VR Beholder loading card displayed Beholder_load_card.png + floating 3D SkyFrames_Beholder.png (z=%.3fm)!" % main_inst.loading_card._title_pivot.position.z)
 
-	# Wait for staged startup + cross-fade reveal to finish cleanly
+	# Wait for staged startup + smooth glide of Beholder card above Account Selection to settle
 	var wait_guard := 0
 	while not main_inst.startup_finished and wait_guard < 300:
 		await get_tree().process_frame
 		wait_guard += 1
+	var dock_guard := 0
+	while is_instance_valid(main_inst.loading_card) and not main_inst.loading_card.is_dock_settled() and dock_guard < 90:
+		await get_tree().process_frame
+		dock_guard += 1
 	for _i in range(4):
 		await get_tree().process_frame
 
-	# Verify Startup Local User Profile Picker opens immediately after load card!
+	# Verify Startup Local User Profile Picker opens immediately with 3D Beholder card docked ABOVE it!
 	var upm: UserProfileManager = main_inst.user_profile_manager
 	var prev_last_uid: String = upm.last_active_user_id
+	var card_screen_pos: Vector2 = main_inst.xr_rig.desktop_camera.unproject_position(main_inst.loading_card.global_position) if is_instance_valid(main_inst.loading_card) else Vector2(0.0, 9999.0)
 	var picker_opened_ok: bool = (
 		main_inst.is_profile_picker_open()
 		and main_inst.profile_screen != null
 		and main_inst.profile_screen.visible
 		and not main_inst.planner_ui.visible
+		and is_instance_valid(main_inst.loading_card)
+		and main_inst.loading_card.visible
+		and main_inst.loading_card.is_docked()
+		and card_screen_pos.y < main_inst.profile_screen.position.y
 	)
 	# Seed two temporary showcase test profiles (cleaned up cleanly at end of E2E test!)
 	var alice_u: Dictionary = upm.create_user("Astronomer Alice", "beholder_emblem", "res://images/beholder_app_icon.png", false)
@@ -57,26 +72,27 @@ func _ready() -> void:
 	var shot_picker := get_viewport().get_texture().get_image()
 	shot_picker.save_png(ProjectSettings.globalize_path("user://skyframes_user_profile_picker_preview.png"))
 	if not picker_opened_ok:
-		printerr("  [FAIL] Startup User Profile Picker did not open automatically after load card!")
+		printerr("  [FAIL] Startup User Profile Picker did not open with 3D Beholder card docked above it! card_y=", card_screen_pos.y, " picker_top=", main_inst.profile_screen.position.y)
 		upm.delete_user(alice_uid)
 		upm.delete_user(bob_uid)
 		upm.last_active_user_id = prev_last_uid
 		upm.save_registry()
 		get_tree().quit(1)
 		return
-	print("  [PASS] Startup Local User Profile Picker opened automatically with avatars & creation form!")
+	print("  [PASS] Startup User Profile Picker opened with 3D Beholder card + floating SkyFrames logo docked above it (card_y=%.0f < picker_top=%.0f)!" % [card_screen_pos.y, main_inst.profile_screen.position.y])
 
 	# Log in as Astronomer Alice to run all interactive observatory tests
 	main_inst.activate_user_profile(alice_uid)
 	for _i in range(3):
 		await get_tree().process_frame
-	if main_inst.is_profile_picker_open() or not main_inst.planner_ui.visible:
-		printerr("  [FAIL] Activating Alice profile did not close Profile Picker / unveil PlannerUI!")
+	var card_fading_ok: bool = (not is_instance_valid(main_inst.loading_card)) or main_inst.loading_card._fading_out
+	if main_inst.is_profile_picker_open() or not main_inst.planner_ui.visible or not card_fading_ok:
+		printerr("  [FAIL] Activating Alice profile did not close Profile Picker / fade out docked Beholder card / unveil PlannerUI!")
 		upm.delete_user(alice_uid)
 		upm.delete_user(bob_uid)
 		get_tree().quit(1)
 		return
-	print("  [PASS] Logged into Astronomer Alice profile -> PlannerUI & isolated observatory ready!")
+	print("  [PASS] Logged into Astronomer Alice profile -> Beholder header dissolved & PlannerUI ready!")
 
 	# Verify Desktop & VR Beholder icon files exist and are valid images
 	var icon_png_ok := FileAccess.file_exists("res://images/beholder_app_icon.png")
@@ -422,17 +438,35 @@ func _ready() -> void:
 	shot_vr3d.save_png(ProjectSettings.globalize_path("user://skyframes_vr_3d_orbs_preview.png"))
 	main_inst._desktop_canvas.visible = true
 
-	# Verify VR Profile Gate Mode hides orbs, switches quad to 980x660, and restores cleanly on exit!
-	var dummy_gate := Control.new()
-	vr_panel_test.set_profile_gate_mode(true, dummy_gate)
+	# Verify VR Profile Gate Mode hides orbs, switches quad to 980x660, docks 3D Beholder card above it, and restores cleanly on exit!
+	var vr_gate_screen := UserProfileScreen.new()
+	vr_gate_screen.setup(upm, false)
+	vr_gate_screen.apply_localization()
+	vr_panel_test.set_profile_gate_mode(true, vr_gate_screen, true)
+	var vr_header_card := VrLoadingCard.new()
+	add_child(vr_header_card)
+	vr_panel_test.global_position = cam3d.global_position + fwd3 * 1.95 + Vector3(0.0, 0.12, 0.0)
+	vr_panel_test.look_at(cam3d.global_position + Vector3(-0.32, 0.06, 0.0), Vector3.UP) # Slight 3D angle to showcase floating SkyFrames depth!
+	vr_panel_test.rotate_object_local(Vector3.UP, PI)
+	vr_header_card.dock_above_vr_panel(vr_panel_test, vr_panel_test.get_profile_gate_header_anchor_y(), vr_panel_test.panel_size_meters.x, 0.1)
+	vr_header_card.snap_docked_immediately()
+	main_inst._desktop_canvas.visible = false
+	for _fr in range(4):
+		await get_tree().process_frame
+	var shot_vr_gate := get_viewport().get_texture().get_image()
+	shot_vr_gate.save_png(ProjectSettings.globalize_path("user://skyframes_vr_profile_gate_preview.png"))
+	main_inst._desktop_canvas.visible = true
 	var vr_gate_on_ok: bool = (
 		not vr_panel_test._orb_root.visible
 		and vr_panel_test.viewport_resolution == Vector2i(980, 660)
 		and vr_panel_test.quad_mesh.visible
+		and vr_header_card.is_docked()
+		and vr_header_card.global_position.y > vr_panel_test.global_position.y
 	)
+	vr_header_card.queue_free()
 	vr_panel_test.set_profile_gate_mode(false)
 	var vr_gate_off_ok: bool = vr_panel_test._orb_root.visible
-	dummy_gate.queue_free()
+	vr_gate_screen.queue_free()
 
 	# Verify minimizing all columns in VR hides quad and brings Bottom Grab Line directly under orbs!
 	vr_panel_test.set_dynamic_size_px(Vector2i(0, 0))

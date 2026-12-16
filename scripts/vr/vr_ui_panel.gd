@@ -44,6 +44,7 @@ var hit_body: StaticBody3D
 var _hit_col: CollisionShape3D
 var _mounted_ctrl: Control = null
 var _profile_gate_mode: bool = false
+var _profile_gate_has_header: bool = false
 var _profile_gate_ctrl: Control = null
 
 var _orb_root: Node3D
@@ -535,10 +536,11 @@ func mount_control(ctrl: Control) -> void:
 	sub_viewport.move_child(_overlay, sub_viewport.get_child_count() - 1)
 
 
-func set_profile_gate_mode(active: bool, gate_ctrl: Control = null) -> void:
+func set_profile_gate_mode(active: bool, gate_ctrl: Control = null, has_top_header: bool = false) -> void:
 	## Switches VrUiPanel between normal multi-column cockpit and the full-focus VR User Profile Gate.
 	## Preserves full Quest 3 laser raycasting, hover highlight, scrolling, VR keyboard & file browser!
 	_profile_gate_mode = active
+	_profile_gate_has_header = active and has_top_header
 	if active:
 		set_hovered_orb("")
 		if _orb_root != null:
@@ -747,8 +749,17 @@ func set_dynamic_size_px(target_size_px: Vector2i) -> void:
 	_update_layout_geometry()
 
 
+func _get_profile_gate_top_y() -> float:
+	return -0.05 if _profile_gate_has_header else 0.18
+
+
+func get_profile_gate_header_anchor_y() -> float:
+	## Returns the local Y anchor directly above the VR Profile Gate top grab line for the 3D Beholder header card.
+	return _get_profile_gate_top_y() + 0.115
+
+
 func _apply_visual_panel_geometry() -> void:
-	var top_anchor_y := 0.18 if _profile_gate_mode else PANEL_TOP_Y
+	var top_anchor_y := _get_profile_gate_top_y() if _profile_gate_mode else PANEL_TOP_Y
 	var vis_center_y := top_anchor_y - _vis_panel_size.y * 0.5
 	if quad_mesh != null:
 		var q := quad_mesh.mesh as QuadMesh
@@ -779,7 +790,7 @@ func _update_layout_geometry() -> void:
 		_hit_col.disabled = not _panel_visible_open
 
 	if _panel_visible_open:
-		var top_anchor_y := 0.18 if _profile_gate_mode else PANEL_TOP_Y
+		var top_anchor_y := _get_profile_gate_top_y() if _profile_gate_mode else PANEL_TOP_Y
 		_panel_center_y = top_anchor_y - panel_size_meters.y * 0.5
 		if _profile_gate_mode:
 			_vis_panel_size = panel_size_meters
@@ -792,8 +803,9 @@ func _update_layout_geometry() -> void:
 
 	# Position Top & Bottom Quest-3 Grab Lines above the spheres (or profile slate) and below the active containers
 	var bar_len := clampf(maxf(0.58, (panel_size_meters.x if _panel_visible_open else 0.72) * 0.44), 0.54, 1.08)
-	var top_y := (0.18 + 0.055) if _profile_gate_mode else 0.105
-	var bot_y := ((0.18 if _profile_gate_mode else PANEL_TOP_Y) - panel_size_meters.y - 0.055) if _panel_visible_open else -0.105
+	var gate_top_y := _get_profile_gate_top_y()
+	var top_y := (gate_top_y + 0.055) if _profile_gate_mode else 0.105
+	var bot_y := ((gate_top_y if _profile_gate_mode else PANEL_TOP_Y) - panel_size_meters.y - 0.055) if _panel_visible_open else -0.105
 
 	if _grab_top_pivot != null:
 		_grab_top_pivot.position = Vector3(0.0, top_y, 0.0)
